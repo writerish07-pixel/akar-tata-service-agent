@@ -6,6 +6,7 @@ import { repeatVisits } from "./repeats.js";
 import { indiaParts } from "./staff-alerts.js";
 import { firstName, fillTemplate, vehicleLabel } from "./templates.js";
 import { whatsappStatus } from "./whatsapp.js";
+import { activeClosure, oldClosedBooking } from "./lead-closures.js";
 
 export const FEEDBACK_TEMPLATE = "service_feedback";
 export const FEEDBACK_BODY =
@@ -51,6 +52,7 @@ export async function sendDueFeedback(ownerId, now, sendToCustomer) {
     // Read again: they may have written STOP while earlier messages were going out.
     const customer = db.prepare("SELECT * FROM customers WHERE id = ?").get(row.customer_id);
     if (!customer || customer.opted_out || customer.mobile_bad) continue;
+    if (activeClosure(customer.id) || oldClosedBooking({ id: row.booking_id, customer_id: customer.id })) continue;
     const variables = [firstName(customer.name), vehicleLabel(customer) || "car", feedbackUrl(ownerId, feedback.token)];
     db.prepare("UPDATE feedback SET attempts = attempts + 1, last_try_at = ? WHERE id = ?").run(nowIso(), feedback.id);
     const result = await sendToCustomer(customer, {

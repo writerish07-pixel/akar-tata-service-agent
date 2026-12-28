@@ -1,4 +1,4 @@
-import { $, actions, api, busy, dialog, html, patch, post, put, toast } from "../ui.js";
+import { $, actions, api, busy, dialog, html, mobile, patch, post, put, toast } from "../ui.js";
 
 const ROLES = { user: "CRM staff", cre: "CRE", admin: "Admin" };
 
@@ -17,7 +17,7 @@ export function mount(root, { user: me }) {
       html`<table class="table-cards"><thead><tr><th>User id</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>${users.map((row) => {
         const only = admins.length === 1 && admins[0].id === row.id;
         return html`<tr><th scope="row">${row.userId}${row.id === me.id ? " (you)" : ""}</th>
-          <td><select style="max-width:180px" data-role="${row.id}" aria-label="Role of ${row.userId}" ${only ? html`disabled` : ""}>${Object.entries(ROLES).map(([key, label]) => html`<option value="${key}" ${row.role === key ? html`selected` : ""}>${label}</option>`)}</select>${row.role === "cre" ? html`<br><span class="small ${row.cre ? "soft" : "urgent"}">${row.cre ? `Customers of ${row.cre.name}` : "No CRE chosen, so they cannot work"}</span> <button type="button" class="link small" data-do="cre" data-id="${row.id}">Change</button>` : ""}</td>
+          <td><select style="max-width:180px" data-role="${row.id}" aria-label="Role of ${row.userId}" ${only ? html`disabled` : ""}>${Object.entries(ROLES).map(([key, label]) => html`<option value="${key}" ${row.role === key ? html`selected` : ""}>${label}</option>`)}</select>${row.role === "cre" ? html`<br><span class="small ${row.cre ? "soft" : "urgent"}">${row.cre ? `Customers of ${row.cre.name}` : "No CRE chosen, so they cannot work"}</span> <button type="button" class="link small" data-do="cre" data-id="${row.id}">Change</button>` : ""}${row.role === "user" ? html`<br><span class="small soft">${row.whatsappMobile ? `WhatsApp ${mobile(row.whatsappMobile)}` : "No WhatsApp number"}</span> <button type="button" class="link small" data-do="whatsapp" data-id="${row.id}">${row.whatsappMobile ? "Change" : "Add WhatsApp"}</button>` : ""}</td>
           <td class="${row.active ? "" : "urgent"}">${row.active ? "Active" : "Turned off"}${only ? html`<br><span class="small soft">The only admin, so it must stay</span>` : ""}</td>
           <td><div class="row"><button type="button" class="sec" data-do="password" data-id="${row.id}">New password</button>${only ? "" : html`<button type="button" class="sec" data-do="toggle" data-id="${row.id}">${row.active ? "Turn off" : "Turn on"}</button><button type="button" class="sec warn" data-do="remove" data-id="${row.id}">Delete</button>`}</div></td></tr>`;
       })}</tbody></table>`
@@ -37,16 +37,30 @@ export function mount(root, { user: me }) {
 
   actions(root, {
     new: () =>
-      dialog("Add user", html`<label class="field">User id <input name="userId" required maxlength="60" autocomplete="off"></label><label class="field">Password <input name="password" type="password" minlength="6" required autocomplete="new-password"><small>At least 6 characters</small></label><label class="field">Role <select name="role">${Object.entries(ROLES).map(([key, label]) => html`<option value="${key}">${label}</option>`)}</select></label>${creField()}`, {
+      dialog("Add user", html`<label class="field">User id <input name="userId" required maxlength="60" autocomplete="off"></label><label class="field">Password <input name="password" type="password" minlength="6" required autocomplete="new-password"><small>At least 6 characters</small></label><label class="field">Role <select name="role">${Object.entries(ROLES).map(([key, label]) => html`<option value="${key}">${label}</option>`)}</select></label>${creField()}<label class="field" data-crm>WhatsApp number <input name="whatsappMobile" type="tel" inputmode="numeric" placeholder="Optional"><small>CRM staff get the daily booking update and staff alerts for all customers here</small></label>`, {
         submit: "Add user",
-        onOpen: (form) => form.role.addEventListener("change", () => ($("[data-cre]", form).hidden = form.role.value !== "cre")),
+        onOpen: (form) => form.role.addEventListener("change", () => {
+            $("[data-cre]", form).hidden = form.role.value !== "cre";
+            $("[data-crm]", form).hidden = form.role.value !== "user";
+          }),
         onSubmit: async (values) => {
+          if (values.role !== "user") delete values.whatsappMobile;
           await post("/api/users", values);
           toast(`${values.userId} can sign in now.`);
           await refresh();
         },
       }),
     cre: (button) => chooseCre(find(button)),
+    whatsapp: (button) => {
+      const row = find(button);
+      dialog(`WhatsApp for ${row.userId}`, html`<label class="field">WhatsApp number <input name="whatsappMobile" type="tel" inputmode="numeric" value="${row.whatsappMobile || ""}"><small>Receives the daily booking update and staff alerts for all customers. Leave empty to stop these messages.</small></label>`, {
+        onSubmit: async (values) => {
+          await patch(`/api/users/${row.id}`, { whatsappMobile: values.whatsappMobile });
+          toast("WhatsApp number saved.");
+          await refresh();
+        },
+      });
+    },
     password: (button) => {
       const row = find(button);
       dialog(`New password for ${row.userId}`, html`<label class="field">New password <input name="password" type="password" minlength="6" required autocomplete="new-password"><small>At least 6 characters</small></label><p class="help">Everyone signed in with the old password is signed out.</p>`, {

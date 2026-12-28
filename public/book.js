@@ -91,14 +91,14 @@ function formView(t) {
 
 function draw(focus) {
   const t = TEXT[state.lang];
-  const { customer, booking, dealership } = state.data;
+  const { customer, booking, dealership, closedLead } = state.data;
   const showForm = !booking || state.changing;
   document.documentElement.lang = state.lang;
   put(
     root,
     html`<header><div class="row between"><strong>${dealership}</strong><button type="button" class="lang" data-do="lang" lang="${state.lang === "hi" ? "en" : "hi"}">${t.other}</button></div>
         <h1>${showForm ? (state.changing ? t.change : t.title) : `${t.hello} ${customer.name}`}</h1><p>${customer.model} ${customer.registration ? html`<span class="plate">${customer.registration}</span>` : ""}</p></header>
-      <div>${showForm ? formView(t) : doneView(t, booking)}</div>`
+      <div>${closedLead ? html`<p class="memo">${state.lang === "hi" ? "इस सेवा के लिए फ़ॉलो-अप बंद है। अगली सेवा:" : "Follow-up for this service is closed. Next service:"} ${closedLead.nextService}</p>${help(t)}` : showForm ? formView(t) : doneView(t, booking)}</div>`
   );
   if (focus) $(focus, root)?.focus();
 }

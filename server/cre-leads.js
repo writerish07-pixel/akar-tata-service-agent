@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { addDaysIso, todayIso } from "./csv.js";
 import { db, getUserSettings, nowIso } from "./db.js";
 import { activeBookingFor, alertCre, CRE_LEAD_TEMPLATE, creAlertFor, giveBookingTo, sendCreLead, vehicleLabel } from "./staff-alerts.js";
+import { activeClosure, CLOSED_MESSAGE } from "./lead-closures.js";
 
 const LINK_DAYS = 30;
 const RESULTS = { contacted: "talked", not_contacted: "no_answer" };
@@ -43,6 +44,11 @@ export function creStatus(customer) {
 export async function giveToCre(customer, creId, { by = "", reason = "" } = {}) {
   const cre = db.prepare("SELECT * FROM team_numbers WHERE id = ? AND owner_id = ?").get(Number(creId), customer.owner_id);
   if (!cre) return { error: "That CRE is not in the team numbers", status: 400 };
+  if (activeClosure(customer.id)) {
+    // Keep the new owner for the next service without sending a call alert now.
+    db.prepare("UPDATE customers SET assigned_cre = ?, assigned_to = NULL WHERE id = ?").run(cre.id, customer.id);
+    return { ok: true, closed: true, sent: false, about: "lead" };
+  }
   if (inFlight.has(customer.id)) return { error: "This customer is being given to a CRE. Try again in a moment.", status: 409 };
   inFlight.add(customer.id);
   try {
@@ -102,6 +108,7 @@ export function leadPage(token, { dueDateFor, bookingLink }) {
 export function saveLeadResult(token, body) {
   const lead = leadByToken(token);
   if (!lead) return { error: "This staff link is not valid", status: 404 };
+  if (activeClosure(lead.customer_id)) return { error: CLOSED_MESSAGE, status: 409 };
   if (lead.closed_at) return { error: "This customer was given to someone else", status: 409 };
   const result = String(body.mark || "");
   if (!RESULTS[result]) return { error: "Mark contacted or not_contacted", status: 400 };

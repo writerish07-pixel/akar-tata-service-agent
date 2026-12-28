@@ -32,6 +32,7 @@ export function manualDueTemplateName(daysUntilDue, { dueSoon = "", overdue = ""
 }
 
 export function reminderSkipMessage(reason, daysUntilDue) {
+  if (reason === "closed") return "This lead is closed. Follow-up starts again for the next service.";
   if (reason === "booked") return "Follow-up stopped after booking. No reminder was sent.";
   if (reason === "already-sent") return "This due template was already sent for this service date.";
   if (reason === "opted-out") return "This customer asked not to get WhatsApp messages. Call them instead.";

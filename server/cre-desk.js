@@ -6,6 +6,7 @@ import { serviceFigures, UNHAPPY } from "./feedback.js";
 import { recentVisit } from "./repeats.js";
 import { activeBookingFor, appNow, callbackState, indiaParts, latestBookingFor, markContact } from "./staff-alerts.js";
 import { whatsappStatus } from "./whatsapp.js";
+import { activeClosure, closureStats } from "./lead-closures.js";
 
 // Everything a CRE login may ask the server for. Anything not on these two lists is refused.
 const SHARED = [
@@ -17,7 +18,7 @@ const OWN = [
   ["GET", /^\/api\/threads\/(\d+)$/],
   ["POST", /^\/api\/threads\/(\d+)\/(?:reply|done)$/],
   ["PATCH", /^\/api\/customers\/(\d+)$/],
-  ["POST", /^\/api\/customers\/(\d+)\/(?:call|book|cancel-booking|confirm-booking|arrival|remind)$/],
+  ["POST", /^\/api\/customers\/(\d+)\/(?:call|book|cancel-booking|confirm-booking|arrival|remind|close-lead)$/],
 ];
 
 export const isCre = (user) => user.role === "cre";
@@ -70,6 +71,7 @@ export function createCreDesk(desk) {
 
   // Why this customer needs a call now. Rank decides the order on the page. Null: nothing to do.
   function task(teamId, item) {
+    if (item.closedLead) return null;
     const { call, lead, bad, inbound } = facts(teamId, item);
     const { active, customer } = item;
     const now = indiaParts(appNow());
@@ -86,7 +88,8 @@ export function createCreDesk(desk) {
       const early = clock && clock > `${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}`;
       return { kind: early ? "later" : "callback", rank: early ? 6 : 0, clock, again: call?.result !== "callback" };
     }
-    if (bad && !calledSince(bad.rated_at)) return { kind: "unhappy", rank: 1, rating: bad.rating, text: bad.comment };
+    const oldRating = Boolean(bad && item.closure && (bad.id <= item.closure.last_feedback_id || indiaParts(new Date(bad.rated_at)).date < item.closure.resume_on));
+    if (bad && !oldRating && !calledSince(bad.rated_at)) return { kind: "unhappy", rank: 1, rating: bad.rating, text: bad.comment };
     if (lead && !lead.result && !active) return { kind: "lead", rank: 2, text: inbound?.body || "", reason: lead.reason };
     if (toConfirm) return { kind: "confirm", rank: 3 };
     if (inbound && !calledSince(inbound.created_at)) return { kind: "reply", rank: 4, text: inbound.body };
@@ -122,12 +125,14 @@ export function createCreDesk(desk) {
     const leads = creLeadFigures(ownerId, first, today).find((row) => row.id === teamId) || {};
     const rating = serviceFigures(ownerId, first, today).cres.find((row) => row.id === teamId) || {};
     const pick = (row, ...keys) => Object.fromEntries(keys.map((key) => [key, row[key] || 0]));
+    const team = db.prepare("SELECT * FROM team_numbers WHERE id = ?").get(teamId);
     return {
       days,
       from: first,
       bookings: { ...pick(own, "assigned", "connected", "couldNotReach", "notMarked", "confirmed", "arrived", "noShow", "cancelled"), avgCallTatMs: own.avgCallTatMs ?? null },
       leads: pick(leads, "given", "called", "notReached", "notMarked", "booked"),
       rating: { rated: rating.rated || 0, average: rating.average ?? null, unhappy: rating.unhappy || 0 },
+      closedLeads: team ? closureStats(ownerId, first, today, team) : { total: 0, reasons: [], people: [], rows: [] },
     };
   }
 

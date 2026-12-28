@@ -1,5 +1,6 @@
 // Admin dashboard: what the reminders brought in, what is broken, and who did what.
 import { $, actions, api, busy, date, dialog, html, mobile, number, plural, post, put, sendStatus, stampDate, stampTime, templateLabel } from "../ui.js";
+import { closedLeadsView } from "./closures.js";
 import { bindBulkPicks, bulkDeleteBar, confirmBulkDelete, confirmSendAll, keepPicks, pickBox } from "./bulk.js";
 
 const percent = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` : "0%");
@@ -141,6 +142,7 @@ export function mount(root) {
         ${report.creLeads.length ? html`<h3 style="margin-top:18px">Lead turnaround</h3><div class="scroll"><table><thead><tr><th>Customer</th><th>CRE</th><th>Call</th><th>Confirmation</th><th>Visit</th><th class="num">Call TAT</th><th class="num">Confirm TAT</th></tr></thead><tbody>${report.creLeads.map((row) => html`<tr><th scope="row">${row.name}</th><td>${row.creName || mobile(row.creMobile)}</td><td>${row.contactStatus === "contacted" ? "Called" : row.contactStatus === "not_contacted" ? "Could not reach" : "Not marked"}</td><td>${row.confirmedAt ? "Confirmed" : "Not confirmed"}</td><td>${row.arrival === "arrived" ? "Came in" : row.arrival === "not_arrived" ? "Did not come" : "Waiting"}</td><td class="num">${tat(row.callTatMs)}</td><td class="num">${tat(row.confirmTatMs)}</td></tr>`)}</tbody></table></div>` : ""}
         ${givenTable(report.creGiven)}
       </section>
+      ${closedLeadsView(report.closedLeads)}
       <section class="section steps">
         <div><h2>Calls</h2>${report.people.length ? html`<table><thead><tr><th>Who</th><th class="num">Calls</th><th class="num">Booked</th></tr></thead><tbody>${report.people.map((row) => html`<tr><th scope="row">${row.name}</th><td class="num">${row.calls}</td><td class="num">${row.booked}</td></tr>`)}</tbody></table><dl class="facts" style="margin-top:12px">${report.calls.map((row) => html`<dt>${row.label}</dt><dd>${row.n}</dd>`)}</dl>` : html`<p class="soft">No calls saved in this period. Staff save them from Today.</p>`}</div>
         <div><h2>Messages by type</h2>${report.templates.length ? html`<div class="scroll"><table><thead><tr><th>Message</th><th class="num">Sent</th><th class="num">Read</th><th class="num">Failed</th></tr></thead><tbody>${report.templates.map((row) => html`<tr><th scope="row">${templateLabel(row.name)}</th><td class="num">${row.sent}</td><td class="num">${row.read}</td><td class="num ${row.failed ? "urgent strong" : ""}">${row.failed}</td></tr>`)}</tbody></table></div>` : html`<p class="soft">None in this period.</p>`}</div>

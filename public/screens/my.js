@@ -2,12 +2,14 @@
 import { $, actions, api, busy, capital, date, debounce, due, html, mobile, nearDate, passed, plate, plural, put, slot, stampDate, stampTime, telLink, time, todayIso } from "../ui.js";
 import { customerPanel, markArrival, recentText } from "./customer.js";
 import { spell } from "./spell.js";
+import { closedLeadsView } from "./closures.js";
 
 const quote = (text) => (text ? `“${text}”` : "");
 
 // The reason on the left of the Call button. The server decides which one applies.
 function reason(row) {
   const { task } = row;
+  if (row.closedLead) return { why: "Lead closed", sub: `${row.closedLead.reason}. Next service ${date(row.closedLead.nextService)}` };
   if (!task) return { why: row.booking ? `Booked ${slot(row.booking)}` : due(row), sub: row.booking ? visitState(row.booking) : row.lastCall ? `${row.lastCall.label}, ${stampDate(row.lastCall.at, { short: true })}` : "" };
   const booked = row.booking ? `Booked ${slot(row.booking)}` : due(row);
   switch (task.kind) {
@@ -37,7 +39,7 @@ const callRow = (row) => {
   return html`<li>
     <div><button type="button" class="name" data-do="open" data-id="${row.id}">${row.name}</button><br>${row.model} ${plate(row)}</div>
     <div class="why"><span class="strong ${urgent ? "urgent" : ""}">${why}</span><span class="small soft">${sub}</span></div>
-    ${row.task?.kind === "reply" ? html`<a class="pri" href="#chats/${row.id}" aria-label="Reply to ${row.name}">Reply</a>` : row.mobile && !row.mobileBad ? html`<a class="pri" href="${telLink(row.mobile)}" data-do="call" data-id="${row.id}" aria-label="Call ${row.name}">Call</a>` : html`<button type="button" class="sec" data-do="open" data-id="${row.id}">Open</button>`}
+    ${row.closedLead ? html`<button type="button" class="sec" data-do="open" data-id="${row.id}">Open</button>` : row.task?.kind === "reply" ? html`<a class="pri" href="#chats/${row.id}" aria-label="Reply to ${row.name}">Reply</a>` : row.mobile && !row.mobileBad ? html`<a class="pri" href="${telLink(row.mobile)}" data-do="call" data-id="${row.id}" aria-label="Call ${row.name}">Call</a>` : html`<button type="button" class="sec" data-do="open" data-id="${row.id}">Open</button>`}
   </li>`;
 };
 
@@ -118,11 +120,12 @@ export const day = {
 const meter = (label, part, whole) =>
   html`<li><span>${label}</span><strong>${part} of ${whole}</strong><span class="meter" aria-hidden="true"><i style="width:${whole ? Math.min(100, Math.round((part / whole) * 100)) : 0}%"></i></span></li>`;
 
-function monthBox({ bookings, leads, rating }) {
+function monthBox({ bookings, leads, rating, closedLeads }) {
   return html`<section class="my-month"><h2>My last 30 days</h2><ul>
     ${meter("Customers reached", bookings.connected + leads.called, bookings.assigned + leads.given)}
     ${meter("Bookings confirmed", bookings.confirmed, bookings.assigned)}
     ${meter("Customers who came", bookings.arrived, bookings.arrived + bookings.noShow)}
+    <li><span>Leads closed</span><strong>${closedLeads?.total || 0}</strong></li>
     <li><span>Customer rating</span><strong>${rating.average == null ? "None yet" : `${rating.average} of 5`}</strong></li></ul></section>`;
 }
 
@@ -187,7 +190,8 @@ export const numbers = {
           <div><h2>Bookings given to you</h2><dl class="facts"><dt>Given</dt><dd>${own.assigned}</dd><dt>Reached on a call</dt><dd>${own.connected}</dd><dt>Could not reach</dt><dd>${own.couldNotReach}</dd><dt>Not called yet</dt><dd>${own.notMarked}</dd><dt>Confirmed</dt><dd>${own.confirmed}</dd><dt>Came</dt><dd>${own.arrived}</dd><dt>Did not come</dt><dd>${own.noShow}</dd><dt>Cancelled</dt><dd>${own.cancelled}</dd><dt>Average time until your call</dt><dd>${spell(own.avgCallTatMs)}</dd></dl></div>
           <div><h2>Customers given to you to call</h2><dl class="facts"><dt>Given</dt><dd>${leads.given}</dd><dt>Reached</dt><dd>${leads.called}</dd><dt>Could not reach</dt><dd>${leads.notReached}</dd><dt>Not called yet</dt><dd>${leads.notMarked}</dd><dt>Booked after</dt><dd>${leads.booked}</dd></dl></div>
           <div><h2>Ratings from your customers</h2><dl class="facts"><dt>Average</dt><dd>${rating.average == null ? "None yet" : `${rating.average} of 5`}</dd><dt>Ratings</dt><dd>${rating.rated}</dd><dt>Unhappy, 3 or less</dt><dd class="${rating.unhappy ? "urgent" : ""}">${rating.unhappy}</dd></dl></div>
-        </div>`
+        </div>
+        ${closedLeadsView(data.closedLeads, { cre: true })}`
       );
     }
     actions(root, { days: (button) => {

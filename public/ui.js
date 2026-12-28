@@ -248,6 +248,8 @@ const TEMPLATES = {
   staff_booking_showup: "Did they come, to the team",
   staff_lead_assigned: "Customer to call, to the CRE",
   service_feedback: "Rating request",
+  crm_staff_alert: "Staff alert, to CRM staff",
+  crm_daily_bookings: "Daily booking update, to CRM staff",
 };
 export const templateLabel = (name) => TEMPLATES[name] || name;
 
