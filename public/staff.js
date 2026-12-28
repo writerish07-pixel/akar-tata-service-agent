@@ -27,7 +27,7 @@ function drawLead(page) {
     root,
     html`<header><strong>${page.dealership}</strong><h1>Call this customer</h1></header>
       <div><section><h2>${customer.name}</h2><p>${customer.vehicle}</p>${customer.dueDate ? html`<p>Service due ${date(customer.dueDate)}</p>` : ""}</section>
-        ${page.closed ? html`<p class="memo">This customer was given to someone else. Nothing more to do here.</p>` : html`
+        ${page.closed ? html`<p class="memo">This lead is closed or was given to someone else. Nothing more to do here.</p>` : html`
         ${lead.reason ? html`<p class="memo">${capital(lead.reason)}</p>` : ""}
         ${customer.mobile ? html`<a class="${lead.result ? "sec" : "pri"} wide" href="${telLink(customer.mobile)}">Call ${mobile(customer.mobile)}</a>` : html`<p>No mobile number is saved.</p>`}
         ${messages.length ? html`<section><h3>Last messages from the customer</h3><ul class="log">${messages.map((row) => html`<li><span>${row.body}</span><span class="soft">${stampDate(row.at, { short: true })}, ${stampTime(row.at)}</span></li>`)}</ul></section>` : ""}

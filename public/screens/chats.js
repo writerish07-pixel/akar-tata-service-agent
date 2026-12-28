@@ -1,5 +1,6 @@
 import { $, actions, api, busy, callState, date, debounce, dialog, due, html, mobile, patch, plate, post, put, sendStatus, slot, stampDate, stampTime, telLink, templateLabel, toast } from "../ui.js";
 import { bookDialog, bookingBox, confirmBooking, editDialog, markArrival, remind } from "./customer.js";
+import { closeLeadDialog, closureBox } from "./closures.js";
 
 const VIEWS = [["waiting", "Waiting"], ["mine", "Mine"], ["all", "All"]];
 
@@ -80,8 +81,9 @@ export function mount(root, { arg, user, onCounts }) {
     const { customer, note, noteBy, language, cre } = state.thread;
     return html`<h2 style="font-size:20px">${customer.model}</h2>${plate(customer)}
       <dl style="margin-top:12px" class="facts"><dt>Service</dt><dd class="${customer.daysUntilDue < 0 && !customer.booking ? "urgent" : ""}">${due(customer).replace(/^Service /, "")}</dd><dt>Last</dt><dd>${date(customer.lastService) || "Not known"}</dd>${language ? html`<dt>Language</dt><dd>${language === "hi" ? "Hindi" : "English"}</dd>` : ""}</dl>
-      ${cre && !own ? creBox(cre) : ""}${bookingBox(customer, { mine: own })}
-      ${customer.booking ? "" : html`<button type="button" class="pri wide" style="margin-top:14px" data-do="book">Book a time</button>`}
+      ${cre && !own ? (customer.closedLead ? html`<div class="slot-box"><strong>Given to ${cre.name}</strong></div>` : creBox(cre)) : ""}${bookingBox(customer, { mine: own })}
+      ${customer.booking || customer.closedLead ? "" : html`<button type="button" class="pri wide" style="margin-top:14px" data-do="book">Book a time</button>`}
+      ${closureBox(customer, state.thread.closures || [], { wide: true })}
       <h3 style="margin:18px 0 4px">Team note</h3>${note ? html`<p class="memo">${note}</p><p class="small soft">${noteBy}</p>` : ""}<button type="button" class="link" data-do="note">${note ? "Change note" : "Add a note"}</button>
       ${own ? "" : html`<p><button type="button" class="link" data-do="edit">Edit customer</button></p>`}`;
   }
@@ -95,15 +97,15 @@ export function mount(root, { arg, user, onCounts }) {
           <div class="row">${own ? "" : html`<label><span class="sr">Who looks after this chat</span><select data-assign><option value="">Nobody assigned</option>
             <optgroup label="Has a login">${state.staff.map((person) => html`<option value="user:${person.id}" ${person.id === assignedTo ? html`selected` : ""}>${person.id === user.id ? "Assigned to you" : person.name}</option>`)}</optgroup>
             ${state.cres.length ? html`<optgroup label="CRE, told on WhatsApp">${state.cres.map((person) => html`<option value="cre:${person.id}" ${person.id === cre?.id ? html`selected` : ""}>${person.name}</option>`)}</optgroup>` : ""}</select></label>`}
-          ${waiting ? html`<button type="button" class="sec" data-do="done">No reply needed</button>` : ""}</div></header>
+          ${waiting ? html`<button type="button" class="sec" data-do="done">No reply needed</button>` : ""}${customer.closedLead ? "" : html`<button type="button" class="sec chat-close-lead" data-do="close-lead">Close lead</button>`}</div></header>
         <div class="messages" tabindex="0" aria-label="Messages" aria-live="polite"></div>
         <form class="composer">
           ${replyWindow.open
             ? html`${replyWindow.until ? html`<p class="small soft">You can type freely until ${stampTime(replyWindow.until)}, ${stampDate(replyWindow.until)}. After that, WhatsApp only allows a reminder.</p>` : ""}
-              <div class="chips">${quickReplies().map(([label, text]) => html`<button type="button" class="chip" data-do="quick" data-text="${text}">${label}</button>`)}<button type="button" class="chip" data-do="free">Free times</button><button type="button" class="chip" data-do="book">Book a time</button>${state.live || own ? "" : html`<button type="button" class="chip" data-do="pretend">Try a customer reply</button>`}</div>
+              <div class="chips">${quickReplies().map(([label, text]) => html`<button type="button" class="chip" data-do="quick" data-text="${text}">${label}</button>`)}<button type="button" class="chip" data-do="free">Free times</button>${customer.closedLead ? "" : html`<button type="button" class="chip" data-do="book">Book a time</button>`}${state.live || own ? "" : html`<button type="button" class="chip" data-do="pretend">Try a customer reply</button>`}</div>
               <label for="reply" class="sr">Reply to ${customer.name}</label><textarea id="reply" rows="2" placeholder="Write a reply"></textarea>
-              <div class="row between"><button type="button" class="sec" data-do="link" aria-pressed="false">Add booking link</button><button type="submit" class="pri">Send reply</button></div>`
-            : html`<p>WhatsApp allows a typed reply only within 24 hours of the customer's last message.</p><div class="row"><a class="sec" href="${telLink(customer.mobile)}">Call</a>${customer.booking ? "" : html`<button type="button" class="pri" data-do="remind">Send reminder</button>`}</div>`}
+              <div class="row between">${customer.closedLead ? html`<span></span>` : html`<button type="button" class="sec" data-do="link" aria-pressed="false">Add booking link</button>`}<button type="submit" class="pri">Send reply</button></div>`
+            : html`<p>WhatsApp allows a typed reply only within 24 hours of the customer's last message.</p><div class="row"><a class="sec" href="${telLink(customer.mobile)}">Call</a>${customer.booking || customer.closedLead ? "" : html`<button type="button" class="pri" data-do="remind">Send reminder</button>`}</div>`}
         </form>`
     );
     drawMessages(true);
@@ -172,6 +174,7 @@ export function mount(root, { arg, user, onCounts }) {
     const { alert, cre } = await post(`/api/threads/${state.id}/assign`, body);
     await refresh();
     if (!alert) return toast(body.userId ? "Assigned." : "Nobody is assigned now.");
+    if (alert.closed) return toast(`Given to ${cre.name}. This lead is closed, so no WhatsApp was sent.`);
     if (alert.alreadySent) return toast(`${cre.name} was already told on WhatsApp.`);
     if (!alert.sent) return toast(`Given to ${cre.name}, but the WhatsApp was not sent. ${alert.error}`, true);
     return toast(alert.mode === "local" ? `Given to ${cre.name}. WhatsApp is not connected, so nothing was sent.` : `Given to ${cre.name} and told on WhatsApp.`);
@@ -258,6 +261,7 @@ export function mount(root, { arg, user, onCounts }) {
           await after();
         },
       }),
+    "close-lead": () => closeLeadDialog(state.thread.customer, state.thread.closePlan, after),
     edit: () => editDialog(state.thread.customer, { onDone: after }),
     note: () =>
       dialog("Team note", html`<label class="field">Only your team sees this <textarea name="note" rows="4" maxlength="1000">${state.thread.note}</textarea></label>`, {

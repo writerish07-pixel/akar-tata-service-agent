@@ -1,6 +1,7 @@
 import { addDaysIso } from "./csv.js";
 import { db, getUserSettings, nowIso } from "./db.js";
 import { activeBookingFor, closeNoShow, indiaParts, latestBookingFor } from "./staff-alerts.js";
+import { activeClosure, latestClosure, oldClosedBooking } from "./lead-closures.js";
 
 // Days staff have to mark a visit before the booking is closed as never marked.
 const UNMARKED_DAYS = 2;
@@ -17,7 +18,8 @@ export function recordVisit(customerId, visitIso) {
   if (!customer || !visitIso) return;
   const interval = serviceInterval(customer.owner_id);
   const cutoff = addDaysIso(visitIso, Math.floor(interval / 2));
-  const keepNext = customer.next_service && customer.next_service > cutoff;
+  const closure = activeClosure(customerId);
+  const keepNext = (customer.next_service && customer.next_service > cutoff) || (closure && customer.next_service >= closure.next_service);
   db.prepare("UPDATE customers SET last_service = ?, next_service = ?, last_visit = ?, snooze_until = NULL, updated_at = ? WHERE id = ?").run(
     customer.last_service > visitIso ? customer.last_service : visitIso,
     keepNext ? customer.next_service : addDaysIso(visitIso, interval),
@@ -72,7 +74,7 @@ function closeUnmarkedBookings(today) {
 export function unmarkedBookingFor(customerId) {
   if (activeBookingFor(customerId)) return null;
   const latest = latestBookingFor(customerId);
-  return latest && latest.status === "lapsed" && (latest.arrival || "waiting") === "waiting" ? latest : null;
+  return latest && latest.status === "lapsed" && (latest.arrival || "waiting") === "waiting" && !oldClosedBooking(latest) ? latest : null;
 }
 
 // Staff can still say what happened after the booking was closed as never marked.

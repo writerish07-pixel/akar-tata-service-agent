@@ -1,6 +1,7 @@
 // Monthly scorecard: every CRE, service advisor and mechanic, beside the month before.
 import { $, actions, api, busy, html, put } from "../ui.js";
 import { spell } from "./spell.js";
+import { closedLeadsView } from "./closures.js";
 
 const monthName = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 const stars = (value) => (value == null ? "None" : value);
@@ -40,7 +41,7 @@ export function mount(root) {
     put(
       $("[data-body]", root),
       html`<p class="strong" style="margin-top:20px">${monthName(data.month)}${data.running ? " so far" : ""}, compared with ${monthName(before.month)}</p>
-      <div class="queues" style="margin-top:12px">${[["Cars that came", (row) => row.cars], ["Ratings", (row) => row.rated], ["Average rating of 5", (row) => stars(row.average)], ["Cars that came back", (row) => row.cameBack]].map(([label, show]) => html`<div><strong>${show(now)}</strong><span>${label}</span><span class="soft">${show(before)} in the month before</span></div>`)}</div>
+      <div class="queues" style="margin-top:12px">${[["Cars that came", (row) => row.cars], ["Ratings", (row) => row.rated], ["Average rating of 5", (row) => stars(row.average)], ["Cars that came back", (row) => row.cameBack], ["Closed leads", (row) => row.closedLeads?.total || 0]].map(([label, show]) => html`<div><strong>${show(now)}</strong><span>${label}</span><span class="soft">${show(before)} in the month before</span></div>`)}</div>
       <section class="section"><h2>CREs</h2>${table("cres", "CRE", [
         ["Bookings given", (row) => row.given],
         ["Reached", (row) => share(row.connected, row.given)],
@@ -49,8 +50,10 @@ export function mount(root) {
         ["Time to call", (row) => spell(row.avgCallTatMs)],
         ["Calls given", (row) => row.leads],
         ["Booked after", (row) => share(row.leadsBooked, row.leads)],
+        ["Closed leads", (row) => row.closed || 0],
         ["Rating", (row) => stars(row.average)],
       ])}</section>
+      ${closedLeadsView(now.closedLeads)}
       <section class="section"><h2>Service advisors</h2>${table("advisors", "Advisor", shop)}</section>
       <section class="section"><h2>Mechanics</h2>${table("mechanics", "Mechanic", shop)}</section>
       <p class="help section">No smaller figure means nothing was recorded for that person in the month before. Unhappy means a rating of 3 or less. Came back means a car returned within 30 days, counted for the people who worked on the earlier visit, in the month it returned. Judge an average with only a few ratings with care.</p>`

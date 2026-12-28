@@ -3,6 +3,7 @@ import {
   $, actions, addDays, api, busy, callWhen, capital, date, dialog, due, html, mobile, nearDate, patch, plate, post, put, sendStatus,
   slot, stampDate, stampTime, telLink, templateLabel, time, toast, todayIso,
 } from "../ui.js";
+import { closeLeadDialog, closureBox } from "./closures.js";
 
 function askAgain() {
   return new Promise((resolve) => {
@@ -211,7 +212,7 @@ export function bookingBox(row, { mine = false } = {}) {
   </div>`;
 }
 
-function panelView({ customer, history, note, noteBy, noteAt, recent }, { admin, chat }) {
+function panelView({ customer, history, note, noteBy, noteAt, recent, closures }, { admin, chat }) {
   const stopped = customer.optedOut || customer.mobileBad;
   return html`
     <button type="button" class="sec close" data-do="close">Back to list</button>
@@ -223,15 +224,16 @@ function panelView({ customer, history, note, noteBy, noteAt, recent }, { admin,
     <div class="two" style="margin-top:12px">
       ${customer.mobile ? html`<a class="sec" href="${telLink(customer.mobile)}">Call</a>` : html`<button type="button" class="sec" data-do="edit">Add number</button>`}
       ${chat ? "" : html`<a class="sec" href="#chats/${customer.id}">Open chat</a>`}
-      ${!customer.booking && !stopped ? html`<button type="button" class="sec" data-do="remind">Send reminder</button>` : ""}
-      ${!customer.booking ? html`<button type="button" class="pri" data-do="book">Book a time</button>` : ""}
+      ${!customer.booking && !stopped && !customer.closedLead ? html`<button type="button" class="sec" data-do="remind">Send reminder</button>` : ""}
+      ${!customer.booking && !customer.closedLead ? html`<button type="button" class="pri" data-do="book">Book a time</button>` : ""}
     </div>
+    ${closureBox(customer, closures)}
     ${customer.mobileBad ? html`<div class="slot-box"><strong class="urgent">Wrong number</strong><br>No messages go to this number.<div class="row"><button type="button" class="sec" data-do="number">Correct number</button><button type="button" class="sec" data-do="numberok">It is right</button></div></div>` : ""}
     ${customer.optedOut ? html`<div class="slot-box"><strong class="urgent">Asked for no messages</strong><br>Reminders are off. You can still call.<div class="row"><button type="button" class="sec" data-do="resume">Turn reminders on</button></div></div>` : ""}
     ${recent ? html`<p class="memo" style="margin-top:12px"><strong class="urgent">${recentText(recent)}.</strong> Ask if it is the same problem.</p>` : ""}
     ${bookingBox(customer)}
     ${customer.snoozeUntil > todayIso() && !customer.optedOut ? html`<p class="small" style="margin-top:12px">Back on the call list ${nearDate(customer.snoozeUntil)}.</p>` : ""}
-    ${customer.booking ? "" : html`<h3>What happened on the call?</h3>
+    ${customer.booking || customer.closedLead ? "" : html`<h3>What happened on the call?</h3>
       <div class="chips">${CALL_BUTTONS.map(([key, label]) => html`<button type="button" class="chip" data-do="call" data-result="${key}">${label}</button>`)}</div>`}
     <h3>Team note</h3>
     ${note ? html`<p class="memo">${note}</p><p class="small soft">${noteBy}, ${stampDate(noteAt)}</p>` : ""}
@@ -249,7 +251,7 @@ function panelView({ customer, history, note, noteBy, noteAt, recent }, { admin,
 }
 
 // The same customer, as a CRE sees them: call first, then say what happened.
-function minePanelView({ customer, history, note, noteBy, noteAt, lead, rating, messages, recent }) {
+function minePanelView({ customer, history, note, noteBy, noteAt, lead, rating, messages, recent, closures }) {
   const { booking } = customer;
   const waiting = booking && booking.arrival !== "arrived";
   const canCall = customer.mobile && !customer.mobileBad;
@@ -265,7 +267,8 @@ function minePanelView({ customer, history, note, noteBy, noteAt, lead, rating, 
     ${customer.optedOut ? html`<p class="small urgent" style="margin-top:8px">Asked for no WhatsApp messages. You can still call.</p>` : ""}
     ${recent ? html`<p class="memo" style="margin-top:12px"><strong class="urgent">${recentText(recent)}.</strong> Ask if it is the same problem.</p>` : ""}
     ${bookingBox(customer, { mine: true })}
-    <h3>What happened on the call?</h3>
+    ${closureBox(customer, closures, { wide: true })}
+    ${customer.closedLead ? "" : html`<h3>What happened on the call?</h3>
     ${booking ? "" : html`<button type="button" class="pri wide" data-do="call" data-result="booked">Book a time</button>`}
     <div class="two" style="margin-top:8px">
       ${waiting && booking.status === "booked" ? "" : html`<button type="button" class="sec wide" data-do="call" data-result="talked">Spoke to them</button>`}
@@ -273,8 +276,8 @@ function minePanelView({ customer, history, note, noteBy, noteAt, lead, rating, 
       ${waiting ? "" : html`<button type="button" class="sec wide" data-do="call" data-result="callback">Call later</button><button type="button" class="sec wide" data-do="call" data-result="serviced_elsewhere">Serviced elsewhere</button>`}
       <button type="button" class="sec wide" data-do="call" data-result="wrong_number">Wrong number</button>
       ${customer.optedOut ? "" : html`<button type="button" class="sec wide" data-do="call" data-result="stop">Do not message</button>`}
-    </div>
-    ${!booking && canCall && !customer.optedOut ? html`<button type="button" class="sec wide" style="margin-top:8px" data-do="remind">Send booking link on WhatsApp</button>` : ""}
+    </div>`}
+    ${!booking && !customer.closedLead && canCall && !customer.optedOut ? html`<button type="button" class="sec wide" style="margin-top:8px" data-do="remind">Send booking link on WhatsApp</button>` : ""}
     <h3>Note for the team</h3>
     ${note ? html`<p class="memo">${note}</p><p class="small soft">${noteBy}, ${stampDate(noteAt)}</p>` : ""}
     <button type="button" class="link" data-do="note">${note ? "Change note" : "Add a note"}</button>
@@ -332,6 +335,7 @@ export function customerPanel(root, { admin, chat = false, mine = false, onChang
 
   actions(root, {
     close,
+    "close-lead": () => closeLeadDialog(record.customer, record.closePlan, saved),
     remind: (button) => run(button, () => remind(id)),
     confirm: (button) => run(button, () => confirmBooking(id)),
     arrived: (button) => run(button, () => markArrival(id, "arrived")),

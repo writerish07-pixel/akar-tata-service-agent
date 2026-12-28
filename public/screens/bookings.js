@@ -42,7 +42,7 @@ function whoDialog(day, clock, onDone) {
     if (q.length < 2) return put(list, "");
     const data = await busy(null, () => api(`/api/customers?q=${encodeURIComponent(q)}`));
     rows = data ? data.rows.slice(0, 8) : [];
-    put(list, rows.length ? rows.map((row) => html`<li><span><strong>${row.name}</strong><br>${mobile(row.mobile)} ${plate(row)}</span>${row.booking ? html`<span class="soft">Already booked</span>` : html`<button type="button" class="sec" data-do="pick" data-id="${row.id}">Choose</button>`}</li>`) : html`<li>Nobody matches.</li>`);
+    put(list, rows.length ? rows.map((row) => html`<li><span><strong>${row.name}</strong><br>${mobile(row.mobile)} ${plate(row)}</span>${row.booking ? html`<span class="soft">Already booked</span>` : row.closedLead ? html`<span class="soft">Lead closed</span>` : html`<button type="button" class="sec" data-do="pick" data-id="${row.id}">Choose</button>`}</li>`) : html`<li>Nobody matches.</li>`);
   }));
   actions(box, {
     pick: (button) => {

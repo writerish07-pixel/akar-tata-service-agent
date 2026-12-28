@@ -340,3 +340,8 @@ dialog .row { justify-content: flex-end; }
   .scroll { overflow: visible; }
   tr { break-inside: avoid; }
 }
+
+.chat-close-lead { display: none; }
+@media (max-width: 1240px) {
+  .chat-close-lead { display: inline-flex; }
+}

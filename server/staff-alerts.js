@@ -1,11 +1,13 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { db, getUserSettings, nowIso } from "./db.js";
+import { db, getSetting, getUserSettings, nowIso } from "./db.js";
 import { BOOKING_CONFIRMATION_TEMPLATE } from "./templates.js";
 import { addDaysIso } from "./csv.js";
 import { markLateArrival, unmarkedBookingFor } from "./visits.js";
 import { sendWhatsApp } from "./whatsapp.js";
 import { workshopOwnerId } from "./workshop.js";
 import { chosenStaff, listWorkshopStaff, saveChosenStaff } from "./workshop-staff.js";
+import { notifyCrmBooking, notifyCrmLead, noteCrmDeliveryFailure } from "./crm-alerts.js";
+import { activeClosure, oldClosedBooking } from "./lead-closures.js";
 
 export const STAFF_TEMPLATES = {
   booking: {
@@ -103,6 +105,8 @@ export function createTeamNumber({ name, mobile }) {
   if (!normalized) return { error: "Enter a 10-digit Indian mobile, or the same number with country code 91", status: 400 };
   const existing = db.prepare("SELECT id FROM team_numbers WHERE owner_id = ? AND mobile = ?").get(ownerId, normalized);
   if (existing) return { error: "That WhatsApp number is already saved", status: 409 };
+  const crm = db.prepare("SELECT user_id FROM users WHERE role = 'user' AND whatsapp_mobile = ?").get(normalized);
+  if (crm) return { error: `That WhatsApp number belongs to CRM staff ${crm.user_id}`, status: 409 };
   const stamp = nowIso();
   const result = db
     .prepare("INSERT INTO team_numbers (owner_id, name, mobile, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
@@ -122,6 +126,8 @@ export function updateTeamNumber(id, { name, mobile }) {
     .prepare("SELECT id FROM team_numbers WHERE owner_id = ? AND mobile = ? AND id != ?")
     .get(ownerId, normalized, row.id);
   if (clash) return { error: "That WhatsApp number is already saved", status: 409 };
+  const crm = db.prepare("SELECT user_id FROM users WHERE role = 'user' AND whatsapp_mobile = ?").get(normalized);
+  if (crm) return { error: `That WhatsApp number belongs to CRM staff ${crm.user_id}`, status: 409 };
   db.prepare("UPDATE team_numbers SET name = ?, mobile = ?, updated_at = ? WHERE id = ?").run(
     trimmed.slice(0, 80),
     normalized,
@@ -548,11 +554,23 @@ export async function alertCre(booking, number) {
 }
 
 export async function sendCreLead(customer, lead, number) {
+  if (activeClosure(customer.id)) return { sent: false, mode: "", error: "This lead is closed. Follow-up starts again for the next service." };
+  const current = db.prepare("SELECT * FROM customers WHERE id = ?").get(customer.id);
+  const currentLead = db.prepare("SELECT * FROM cre_leads WHERE id = ?").get(lead.id);
+  if (!current || current.assigned_cre !== number.id || !currentLead || currentLead.closed_at || currentLead.team_number_id !== number.id) {
+    return { sent: false, mode: "", error: "This customer is not given to this CRE" };
+  }
   const url = publicStaffUrl(customer, "/staff/lead", lead.token);
   // WhatsApp refuses an empty value in a template.
   const variables = [customer.name, customer.mobile || "not saved", vehicleLabel(customer) || "not saved", lead.reason || "call the customer", url];
   const body = fillTemplate(CRE_LEAD_TEMPLATE.body, variables);
-  const result = await sendWhatsApp({ mobile: number.mobile, body, templateName: CRE_LEAD_TEMPLATE.name, templateVariables: variables });
+  const crm = notifyCrmLead(customer, lead, number, url).catch((error) => console.error(error.message || error));
+  let result;
+  try {
+    result = await sendWhatsApp({ mobile: number.mobile, body, templateName: CRE_LEAD_TEMPLATE.name, templateVariables: variables });
+  } finally {
+    await crm;
+  }
   db.prepare(
     `INSERT INTO staff_alert_log (customer_id, team_number_id, mobile, kind, template_name, body, staff_url, wa_id, status, error, created_at)
      VALUES (?, ?, ?, 'lead', ?, ?, ?, ?, ?, ?, ?)`
@@ -612,6 +630,54 @@ function shouldSendStaffAlert(booking, kind, number, { retrying = false, now = f
 }
 
 async function sendStaffKind(booking, kind, options = {}) {
+  const current = db.prepare("SELECT * FROM bookings WHERE id = ?").get(booking.id);
+  if (!current) return 0;
+  if (activeClosure(current.customer_id) || oldClosedBooking(current)) return 0;
+  if (!isActiveBooking(current)) return 0;
+  const customer = db.prepare("SELECT * FROM customers WHERE id = ?").get(current.customer_id);
+  if (!customer) return 0;
+
+  // The CRE who owns the customer is the only CRE who receives the alert.
+  if (customer.assigned_cre && current.assigned_team_number_id !== customer.assigned_cre) {
+    const owner = db.prepare("SELECT * FROM team_numbers WHERE id = ? AND owner_id = ?").get(customer.assigned_cre, workshopOwnerId());
+    if (owner) saveAssignment(current.id, owner);
+  }
+  booking = db.prepare("SELECT * FROM bookings WHERE id = ?").get(current.id);
+  const assigned = ensureBookingAssignment(ensureStaffTokens(booking));
+  const number = assigned.assigned_team_number_id
+    ? teamNumbersForSend().find((row) => row.id === assigned.assigned_team_number_id)
+    : null;
+
+  let crm = Promise.resolve();
+  const flightKey = number ? `${assigned.id}:${kind}:${number.mobile}` : "";
+  const creTriggered = Boolean(number && shouldSendStaffAlert(assigned, kind, number, options) && !alertsInFlight.has(flightKey));
+  // With no CRE saved, CRM staff still hear about new bookings.
+  const unassignedTriggered = !number && assigned.created_at >= crmAlertsSince();
+  if (creTriggered || unassignedTriggered) {
+    const contactUrl = publicStaffUrl(customer, "/staff/contact", assigned.contact_token);
+    const arrivalUrl = publicStaffUrl(customer, "/staff/arrival", assigned.arrival_token);
+    const variables =
+      kind === "booking"
+        ? [customer.name, customer.mobile || "", vehicleLabel(customer), assigned.slot_date, assigned.slot_time, contactUrl]
+        : kind === "today"
+          ? [customer.name, assigned.slot_time, vehicleLabel(customer), arrivalUrl]
+          : [customer.name, assigned.slot_time, arrivalUrl];
+    crm = notifyCrmBooking(assigned, customer, kind, STAFF_TEMPLATES[kind], variables, kind === "booking" ? contactUrl : arrivalUrl).catch((error) =>
+      console.error(error.message || error)
+    );
+  }
+  try {
+    return await sendCreStaffKind(assigned, kind, options);
+  } finally {
+    await crm;
+  }
+}
+
+function crmAlertsSince() {
+  return getSetting("crmAlertsSince") || nowIso();
+}
+
+async function sendCreStaffKind(booking, kind, options = {}) {
   const customer = db.prepare("SELECT * FROM customers WHERE id = ?").get(booking.customer_id);
   if (!customer) return 0;
   const ready = ensureStaffTokens(booking);
@@ -763,6 +829,7 @@ export function failedTeamAlerts(ownerId) {
 // Botspace can accept a message and report the failure later. The usual retry then picks it up.
 export function noteStaffDeliveryFailure(waId, reason) {
   if (!waId) return;
+  noteCrmDeliveryFailure(waId, reason);
   db.prepare("UPDATE staff_alert_log SET status = 'failed', error = ? WHERE wa_id = ? AND status != 'failed'").run(reason, waId);
 }
 

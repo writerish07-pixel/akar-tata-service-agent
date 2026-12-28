@@ -89,6 +89,9 @@ import { createCreDesk, creRefusal, isCre, noteCreCall } from "./cre-desk.js";
 import { addWorkshopStaff, chosenStaff, listWorkshopStaff, removeWorkshopStaff, renameWorkshopStaff, saveChosenStaff } from "./workshop-staff.js";
 import { leadPage, saveLeadResult } from "./cre-leads.js";
 import { FEEDBACK_TEMPLATE, noteFeedbackFailure, ratePage, saveRating, sendDueFeedback } from "./feedback.js";
+import { activeClosure, CLOSED_MESSAGE, closureHistory, datesAfterClosure, nextServicePlan, oldClosedBooking, publicClosure, restoreClosures } from "./lead-closures.js";
+import { confirmMetaTemplate, CRM_ALERT_TEMPLATE, CRM_DAILY_TEMPLATE, crmAlertOverview, processCrmDaily, retryCrmAlerts } from "./crm-alerts.js";
+import { normalizeTeamMobile } from "./staff-alerts.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const publicDir = join(root, "public");
@@ -114,6 +117,8 @@ const APP_TEMPLATE_NAMES = [
   "staff_booking_showup",
   CRE_LEAD_TEMPLATE.name,
   FEEDBACK_TEMPLATE,
+  CRM_ALERT_TEMPLATE.name,
+  CRM_DAILY_TEMPLATE.name,
 ];
 
 const MIME = {
@@ -239,21 +244,26 @@ function upsertVehicles(ownerId, vehicles, source) {
         const id = Number(added.lastInsertRowid);
         hold(key, id, vehicle.chassis);
         if (key && mobileStopped(ownerId, key)) db.prepare("UPDATE customers SET opted_out = 1 WHERE id = ?").run(id);
+        restoreClosures(id);
         continue;
       }
       // A report without a column, or with a blank cell, must not wipe what is already saved.
       const stale = staleAfterVisit(old, vehicle);
       const newerVisit = vehicle.lastService && vehicle.lastService > (old.last_service || "");
       const mobile = incoming || old.mobile;
+      const dates = datesAfterClosure(old, vehicle, {
+        lastService: stale ? old.last_service : vehicle.lastService || old.last_service,
+        nextService: stale ? old.next_service : vehicle.nextService || (newerVisit ? "" : old.next_service),
+      });
       update.run(
         vehicle.registration || old.registration,
         name && name !== "Unknown customer" ? name : old.name,
         mobile,
         vehicle.model || old.model,
         vehicle.warrantyEnd || old.warranty_end,
-        stale ? old.last_service : vehicle.lastService || old.last_service,
+        dates.lastService,
         vehicle.extendedEnd || old.extended_end,
-        stale ? old.next_service : vehicle.nextService || (newerVisit ? "" : old.next_service),
+        dates.nextService,
         source,
         mobile === old.mobile ? old.mobile_bad : 0,
         stamp,
@@ -428,12 +438,16 @@ function decorateCustomer(customer) {
   const dueDate = dueDateFor(customer, intervalDays);
   const delta = dueDate ? diffDays(today, dueDate) : null;
   const booking = bookingFor(customer.id);
-  const noShow = booking ? null : noShowBookingFor(customer.id);
-  const unmarked = booking ? null : unmarkedBookingFor(customer.id);
+  const previousNoShow = booking ? null : noShowBookingFor(customer.id);
+  const noShow = previousNoShow && !oldClosedBooking(previousNoShow) ? previousNoShow : null;
+  const previousUnmarked = booking ? null : unmarkedBookingFor(customer.id);
+  const unmarked = previousUnmarked && !oldClosedBooking(previousUnmarked) ? previousUnmarked : null;
+  const closedLead = activeClosure(customer.id);
   const latest = lastMessage(customer.id);
   const last = latest && latest.status === "failed" ? lastSuccessfulOutbound(customer.id) : latest;
   let status = "later";
-  if (booking && booking.status === "confirmed") status = "confirmed";
+  if (closedLead) status = "closed";
+  else if (booking && booking.status === "confirmed") status = "confirmed";
   else if (booking) status = "booked";
   else if (delta != null && delta < 0) status = "overdue";
   else if (delta != null && delta <= windowDays) status = "due";
@@ -461,6 +475,8 @@ function decorateCustomer(customer) {
     snoozeUntil: customer.snooze_until || "",
     daysUntilDue: delta,
     ...followUpFields(customer, dueDate, booking, noShow),
+    closedLead: publicClosure(closedLead),
+    ...(closedLead ? { customerFollowUp: "stopped", followUpStopped: true, followUpRestarted: false, nextDueTemplate: "" } : {}),
   };
 }
 
@@ -684,6 +700,7 @@ function approvedDueTemplateName(customer, dueDate, daysUntilDue) {
 function reminderPlan(customer, { manual = false, approvedOnly = false } = {}) {
   const dueDate = dueDateFor(customer, Number(getUserSettings(customer.owner_id).serviceIntervalDays || 180));
   const skip = (reason, daysUntilDue = null) => ({ skip: true, reason, templateName: "", dueDate, daysUntilDue });
+  if (activeClosure(customer.id)) return skip("closed");
   if (bookingFor(customer.id)) return skip("booked");
   if (!customer.mobile) return skip("no-mobile");
   if (customer.mobile_bad) return skip("wrong-number");
@@ -770,6 +787,9 @@ async function restartCustomerFollowUp(customer) {
 
 async function sendBookingConfirmation(customer, booking) {
   const latest = db.prepare("SELECT * FROM bookings WHERE id = ?").get(booking.id) || booking;
+  if (activeClosure(customer.id) || oldClosedBooking(latest)) {
+    return { ok: false, skipped: true, reason: "closed", mode: whatsappStatus().mode, status: "skipped", error: CLOSED_MESSAGE, templateName: BOOKING_CONFIRMATION_TEMPLATE };
+  }
   if (bookingAlreadyReceivedConfirmation(customer, latest)) {
     return {
       ok: true,
@@ -922,6 +942,10 @@ function repairMobiles() {
 }
 
 async function sendTwoHourReminder(customer, booking) {
+  const current = db.prepare("SELECT * FROM bookings WHERE id = ?").get(booking.id);
+  if (!current || !isActiveBooking(current) || activeClosure(customer.id) || oldClosedBooking(current)) {
+    return { ok: false, skipped: true, reason: "closed", error: CLOSED_MESSAGE };
+  }
   const variables = twoHourTemplateVariables({ customer, time: booking.slot_time });
   const result = await sendToCustomer(customer, {
     body: fillTemplate(BOOKING_TWO_HOUR_BODY, variables),
@@ -960,6 +984,7 @@ async function sendDueTwoHourReminders(now) {
     if (booking.follow_up_last_at && Date.now() - Date.parse(booking.follow_up_last_at) < 5 * 60 * 1000) continue;
     const customer = db.prepare("SELECT * FROM customers WHERE id = ?").get(booking.customer_id);
     if (!customer || !customer.mobile || customer.mobile_bad || customer.opted_out) continue;
+    if (activeClosure(customer.id) || oldClosedBooking(booking)) continue;
     await sendTwoHourReminder(customer, booking);
   }
 }
@@ -1178,9 +1203,10 @@ function seedWorkshop() {
 function removeSampleCustomers(ownerId) {
   const mine = "(SELECT id FROM customers WHERE owner_id = ? AND source = 'sample')";
   return transaction(() => {
-    for (const table of ["messages", "bookings", "booking_tokens", "staff_alert_log", "due_reminder_sends", "reminder_attempts", "call_logs", "thread_reads", "cre_leads", "feedback"]) {
+    for (const table of ["messages", "bookings", "booking_tokens", "staff_alert_log", "due_reminder_sends", "reminder_attempts", "call_logs", "thread_reads", "cre_leads", "feedback", "crm_alert_log"]) {
       db.prepare(`DELETE FROM ${table} WHERE customer_id IN ${mine}`).run(ownerId);
     }
+    db.prepare(`UPDATE lead_closures SET customer_id = NULL WHERE customer_id IN ${mine}`).run(ownerId);
     return Number(db.prepare("DELETE FROM customers WHERE owner_id = ? AND source = 'sample'").run(ownerId).changes);
   });
 }
@@ -1302,6 +1328,19 @@ function creForLogin(body, userId = 0) {
   if (!team) return { error: "Choose which CRE this login is for", status: 400 };
   const taken = db.prepare("SELECT user_id FROM users WHERE team_number_id = ? AND id != ?").get(team.id, userId);
   return taken ? { error: `${team.name} already has the login ${taken.user_id}`, status: 409 } : { id: team.id };
+}
+
+function crmMobileFor(value, role, userId) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return { mobile: "" };
+  if (role !== "user") return { status: 400, error: "Only CRM staff have a CRM WhatsApp number. CRE numbers are saved in Settings, Team." };
+  const mobile = normalizeTeamMobile(raw);
+  if (!mobile) return { status: 400, error: "Enter a 10-digit Indian mobile, or the same number with country code 91" };
+  const cre = db.prepare("SELECT name FROM team_numbers WHERE owner_id = ? AND mobile = ?").get(dataOwnerId(), mobile);
+  if (cre) return { status: 409, error: `That WhatsApp number belongs to CRE ${cre.name}. Use a separate number for CRM staff.` };
+  const other = db.prepare("SELECT user_id FROM users WHERE id != ? AND role = 'user' AND whatsapp_mobile = ?").get(userId, mobile);
+  if (other) return { status: 409, error: `That WhatsApp number is already saved for ${other.user_id}` };
+  return { mobile };
 }
 
 function parseAccountRole(value, fallback = "user") {
@@ -1493,6 +1532,7 @@ async function handleApi(req, res, url) {
         dealership: settings.dealership,
         workshopPhone: settings.workshopPhone || "",
         mapsUrl: settings.mapsUrl || "",
+        closedLead: activeClosure(customer.id) ? { nextService: activeClosure(customer.id).nextService } : null,
         pickupOffered: settings.pickupOffered === "1",
         language: customer.language || "",
         slots: openSlots(customer.owner_id, { exceptCustomer: customer.id }),
@@ -1547,6 +1587,11 @@ async function handleApi(req, res, url) {
         return;
       }
 
+      const closedLead = activeClosure(customer.id);
+      if (closedLead) {
+        send(res, 409, { error: `${CLOSED_MESSAGE} Next service: ${closedLead.next_service}.` });
+        return;
+      }
       const date = String(body.date || "");
       const time = clockTime(body.time);
       if (current && current.slot_date === date && current.slot_time === time) {
@@ -1692,6 +1737,7 @@ async function handleApi(req, res, url) {
     if (req.method === "POST" && pathname === "/api/dev/staff-alerts") {
       const alerts = await processStaffAlerts();
       const callbacks = await settleCallbacks();
+      await runCrmAlerts();
       send(res, 200, { ...alerts, ...callbacks });
       return;
     }
@@ -1755,6 +1801,20 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (pathname === "/api/crm-alerts" && req.method === "GET") {
+    if (!requireAdmin(user, res)) return;
+    send(res, 200, crmAlertOverview());
+    return;
+  }
+
+  if (pathname === "/api/crm-alerts/approval" && req.method === "POST") {
+    if (!requireAdmin(user, res)) return;
+    const body = parseJson(await readBody(req));
+    const result = confirmMetaTemplate(String(body.name || ""), body.approved === true);
+    send(res, result.status || 200, result);
+    return;
+  }
+
   if (req.method === "POST" && pathname === "/api/users") {
     if (!requireAdmin(user, res)) return;
     const body = parseJson(await readBody(req));
@@ -1778,9 +1838,14 @@ async function handleApi(req, res, url) {
       send(res, cre.status, { error: cre.error });
       return;
     }
+    const crmMobile = crmMobileFor(body.whatsappMobile, role, 0);
+    if (crmMobile.error) {
+      send(res, crmMobile.status, { error: crmMobile.error });
+      return;
+    }
     db.prepare(
-      "INSERT INTO users (user_id, password_hash, role, team_number_id, active, created_at) VALUES (?, ?, ?, ?, 1, ?)"
-    ).run(userId, hashPassword(password), role, cre.id, nowIso());
+      "INSERT INTO users (user_id, password_hash, role, team_number_id, active, created_at, whatsapp_mobile) VALUES (?, ?, ?, ?, 1, ?, ?)"
+    ).run(userId, hashPassword(password), role, cre.id, nowIso(), crmMobile.mobile);
     const created = findUserByLogin(userId);
     send(res, 200, { user: publicUser(created) });
     return;
@@ -1795,6 +1860,16 @@ async function handleApi(req, res, url) {
       return;
     }
     const body = parseJson(await readBody(req));
+    const requestedRole = body.role != null && body.role !== "" ? parseAccountRole(body.role, null) : target.role;
+    let crmMobile = null;
+    if (body.whatsappMobile !== undefined || (requestedRole && requestedRole !== target.role)) {
+      const value = body.whatsappMobile !== undefined ? body.whatsappMobile : requestedRole === "user" ? target.whatsapp_mobile : "";
+      crmMobile = crmMobileFor(value, requestedRole || target.role, target.id);
+      if (crmMobile.error) {
+        send(res, crmMobile.status, { error: crmMobile.error });
+        return;
+      }
+    }
     if (body.password) {
       if (String(body.password).length < 6) {
         send(res, 400, { error: "Password must be at least 6 characters" });
@@ -1831,6 +1906,7 @@ async function handleApi(req, res, url) {
       }
       db.prepare("UPDATE users SET active = ? WHERE id = ?").run(body.active ? 1 : 0, target.id);
     }
+    if (crmMobile) db.prepare("UPDATE users SET whatsapp_mobile = ? WHERE id = ?").run(crmMobile.mobile, target.id);
     const saved = findUserById(target.id);
     if (body.password && target.id === user.id) {
       // Keep this browser signed in; every other session of this account has ended.
@@ -2210,7 +2286,8 @@ async function handleApi(req, res, url) {
       return;
     }
     const open = bookingFor(customer.id);
-    const booking = open || unmarkedBookingFor(customer.id);
+    const unmarked = open ? null : unmarkedBookingFor(customer.id);
+    const booking = open || (unmarked && !oldClosedBooking(unmarked) ? unmarked : null);
     if (!booking) {
       send(res, 404, { error: "This customer has no booked slot" });
       return;
@@ -2331,6 +2408,8 @@ async function handleApi(req, res, url) {
       })),
       window: whatsappStatus().live ? replyWindow(customer.id) : { open: true, until: "" },
       ...desk.chatDetails(customer),
+      closures: closureHistory(customer.id),
+      closePlan: activeClosure(customer.id) ? null : nextServicePlan(customer),
     });
     return;
   }
@@ -2347,6 +2426,10 @@ async function handleApi(req, res, url) {
     const text = String(body.text || "").trim();
     if (!text) {
       send(res, 400, { error: "Reply text is required" });
+      return;
+    }
+    if (body.includeBooking && activeClosure(customer.id)) {
+      send(res, 409, { error: CLOSED_MESSAGE });
       return;
     }
     const token = body.includeBooking ? ensureToken(customer.id) : "";
@@ -2449,7 +2532,7 @@ const REQUIRED_SETTINGS = [
   "reminderFromHour",
   "reminderUntilHour",
 ];
-const OPTIONAL_SETTINGS = ["dayCapacity", "weeklyOff", "closedDates", "dueSoonTemplate", "overdueTemplate", "pickupOffered", "workshopPhone", "mapsUrl", "feedbackOn"];
+const OPTIONAL_SETTINGS = ["crmDailyHour", "dayCapacity", "weeklyOff", "closedDates", "dueSoonTemplate", "overdueTemplate", "pickupOffered", "workshopPhone", "mapsUrl", "feedbackOn"];
 
 // WhatsApp only delivers approved messages. Turning this on too early would fail for every customer.
 function feedbackProblem(body) {
@@ -2462,6 +2545,12 @@ function feedbackProblem(body) {
 }
 
 function settingsProblem(body) {
+  if (body.crmDailyHour != null) {
+    const value = Number(body.crmDailyHour);
+    if (String(body.crmDailyHour).trim() === "" || !Number.isInteger(value) || value < 0 || value > 23) {
+      return "Choose an hour from 0 to 23 for the daily CRM update";
+    }
+  }
   for (const key of ["closedDates", "weeklyOff", "slotCapacity", "dayCapacity"]) {
     if (body[key] == null || (body[key] === "" && REQUIRED_SETTINGS.includes(key))) continue;
     const problem = validSlotSetting(key, body[key]);
@@ -2622,9 +2711,25 @@ const server = createServer(async (req, res) => {
 });
 
 const staffAlertEveryMs = Number(process.env.STAFF_ALERT_INTERVAL_MS || 30000);
+let crmRunning = false;
+async function runCrmAlerts() {
+  if (crmRunning) return;
+  crmRunning = true;
+  try {
+    await retryCrmAlerts();
+    await processCrmDaily(appNow());
+  } finally {
+    crmRunning = false;
+  }
+}
+
 async function runStaffAlerts() {
-  await processStaffAlerts();
-  await settleCallbacks();
+  try {
+    await processStaffAlerts();
+    await settleCallbacks();
+  } finally {
+    await runCrmAlerts();
+  }
 }
 setInterval(() => {
   runStaffAlerts().catch((error) => {

@@ -361,6 +361,7 @@ const defaults = {
   workshopPhone: "",
   mapsUrl: "",
   feedbackOn: "0",
+  crmDailyHour: "19",
 };
 
 const insertSetting = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
@@ -466,3 +467,62 @@ export function forgetStop(ownerId, mobile) {
 export function mobileStopped(ownerId, mobile) {
   return Boolean(db.prepare("SELECT 1 FROM stopped_mobiles WHERE owner_id = ? AND mobile = ?").get(ownerId, lastTen(mobile)));
 }
+
+// Closed service cycles are kept as history. A deleted customer's closures stay detached until the same car is imported again.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS lead_closures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    customer_id INTEGER,
+    chassis TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    vehicle TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    closed_by_id INTEGER,
+    closed_by TEXT NOT NULL,
+    closed_by_role TEXT NOT NULL,
+    cre_id INTEGER,
+    cre_name TEXT NOT NULL DEFAULT '',
+    cre_mobile TEXT NOT NULL DEFAULT '',
+    previous_due TEXT NOT NULL DEFAULT '',
+    previous_last_service TEXT NOT NULL DEFAULT '',
+    next_service TEXT NOT NULL,
+    resume_on TEXT NOT NULL,
+    closed_on TEXT NOT NULL,
+    closed_at TEXT NOT NULL,
+    last_booking_id INTEGER NOT NULL DEFAULT 0,
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    last_feedback_id INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_lead_closures_customer ON lead_closures(customer_id, id);
+  CREATE INDEX IF NOT EXISTS idx_lead_closures_chassis ON lead_closures(owner_id, chassis);
+
+  CREATE TABLE IF NOT EXISTS crm_alert_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    user_id INTEGER,
+    user_name TEXT NOT NULL DEFAULT '',
+    mobile TEXT NOT NULL,
+    customer_id INTEGER,
+    booking_id INTEGER,
+    lead_id INTEGER,
+    cre_id INTEGER,
+    cre_name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    template_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    variables TEXT NOT NULL DEFAULT '[]',
+    staff_url TEXT NOT NULL DEFAULT '',
+    wa_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_crm_alerts_status ON crm_alert_log(status);
+`);
+ensureColumn("users", "whatsapp_mobile", "TEXT NOT NULL DEFAULT ''");
+db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('crmAlertsSince', ?)").run(nowIso());

@@ -9,6 +9,7 @@ const STATUSES = [
   ["booked", "Booked"],
   ["noshow", "Did not come"],
   ["later", "Later"],
+  ["closed", "Closed leads"],
   ["nodate", "No date"],
   ["problem", "No messages"],
 ];
@@ -31,6 +32,7 @@ export async function uploadFile(input) {
 }
 
 function standing(row) {
+  if (row.closedLead) return `Lead closed: ${row.closedLead.reason}`;
   if (row.booking) {
     const given = row.booking.assignedName ? `. ${row.booking.assignedName}` : "";
     if (row.booking.arrival === "arrived") return `Arrived${given}`;
@@ -79,7 +81,7 @@ export function mount(root, { arg, user }) {
       data.rows.length
         ? html`<div class="scroll"><table class="table-cards"><thead><tr>${admin ? html`<th></th>` : ""}<th>Customer</th><th>Car</th><th>Next service</th><th>Now</th></tr></thead><tbody>
             ${data.rows.map((row) => html`<tr class="${row.id === panel.id ? "on" : ""}">${admin ? html`<td>${pickBox(row.id)}</td>` : ""}<th scope="row"><button type="button" class="name" data-do="open" data-id="${row.id}">${row.name}</button><br><span class="small soft" style="font-weight:400">${mobile(row.mobile) || "No number"}</span></th>
-              <td>${row.model} ${plate(row)}</td><td>${date(row.dueDate) || "Not known"}<br><span class="small ${row.status === "overdue" ? "urgent strong" : "soft"}">${row.booking || !row.dueDate ? "" : capital(due(row).replace(/^Service /, ""))}</span></td><td>${standing(row)}</td></tr>`)}
+              <td>${row.model} ${plate(row)}</td><td>${date(row.dueDate) || "Not known"}<br><span class="small ${row.status === "overdue" ? "urgent strong" : "soft"}">${row.booking || row.closedLead || !row.dueDate ? "" : capital(due(row).replace(/^Service /, ""))}</span></td><td>${standing(row)}</td></tr>`)}
             </tbody></table></div>
             ${data.pages > 1 ? html`<div class="row" style="margin-top:14px"><button type="button" class="sec" data-do="page" data-step="-1" ${data.page === 1 ? html`disabled` : ""}>Previous</button><span>Page ${data.page} of ${data.pages}</span><button type="button" class="sec" data-do="page" data-step="1" ${data.page === data.pages ? html`disabled` : ""}>Next</button></div>` : ""}`
         : html`<p class="empty">${data.counts.all ? "Nobody matches." : "There are no customers yet. Upload your list below, or add one by hand."}</p>`

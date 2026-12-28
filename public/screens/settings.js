@@ -61,7 +61,13 @@ const views = {
       <section><h2>Customer list</h2><p class="soft">Excel or CSV from the Next Service Type Report. The same chassis is updated. A new row whose mobile already belongs to another customer is rejected, and that existing customer is not overwritten.</p><div class="row" style="margin-top:12px"><button type="button" class="pri" data-do="upload">Choose file</button><input type="file" hidden accept=".csv,text/csv,.xlsx"><a class="sec" href="/api/import/sample.xlsx" download>Download sample Excel</a><button type="button" class="sec" data-do="add">Add one customer</button></div></section>
       <section><h2>Sample customers</h2><p class="soft">${sampleCustomers ? `${plural(sampleCustomers, "made-up customer")} in the list. They never get a real WhatsApp.` : "Made-up customers for trying the app out."}</p><div class="row" style="margin-top:12px">${sampleCustomers ? html`<button type="button" class="sec warn" data-do="unsample">Remove sample customers</button>` : connections.whatsapp.live ? html`<p>Not available while WhatsApp is connected.</p>` : html`<button type="button" class="sec" data-do="sample">Load sample customers</button>`}</div></section></div>`,
 
-  team: ({ staffAlertSends }, extra) => html`<div class="form"><section><h2>Team WhatsApp numbers</h2><p class="soft">Each booking is given to one saved number, chosen at random among the numbers with the fewest bookings, so every saved number is used. The same booking alert is not sent to every number. That CRE gets the booking, arrival and no-show WhatsApps, with a link to mark them. They do not need a login. In Chats you can also give any customer to one of them, and they are told on WhatsApp.</p>
+  team: ({ staffAlertSends }, extra) => html`<div class="form"><section><h2>CRM WhatsApp updates</h2>
+      <p class="soft">CRM staff receive a daily booking update and a copy of every staff alert, showing which CRE has the customer. Add each CRM staff member's WhatsApp number in <a href="#users">Users</a>.</p>
+      <form class="form" data-save><label class="field">Daily booking update <select name="crmDailyHour">${hours(extra.crm.dailyHour, 0, 23)}</select><small>India time. Sent once a day.</small></label>${save}</form>
+      <ul class="log" style="margin-top:12px">${extra.crm.templates.map((template) => html`<li><span><strong><code>${template.name}</code></strong><br><span class="small soft">${template.body}</span></span><span class="row"><span class="${template.approved ? "soft" : "urgent"}">${template.approved ? "Approved" : "Waiting for approval"}</span>${extra.crm.provider === "meta" ? html`<button type="button" class="sec" data-do="crm-approval" data-name="${template.name}" data-approved="${template.approved ? "0" : "1"}">${template.approved ? "Stop using" : "Mark as approved"}</button>` : ""}</span></li>`)}</ul>
+      <p class="help" style="margin-top:8px">Until <code>crm_staff_alert</code> is approved, CRM staff receive booking alerts with the existing team templates, and the customer field names the CRE. The daily update starts after <code>crm_daily_bookings</code> is approved. ${extra.crm.provider === "meta" ? "Mark a template as approved only after Meta approves it." : "After approval, sync templates in Messages."}</p>
+      ${extra.crm.log.length ? html`<h3 style="margin-top:14px">Latest to CRM staff</h3><ul class="log">${extra.crm.log.map((row) => html`<li><span><strong>${row.userName}</strong>${row.customerName ? html`, about ${row.customerName}` : ""}<br><span class="small soft">${row.body}</span>${row.error ? html`<br><span class="small urgent">${row.error}</span>` : ""}</span><span class="${row.status === "failed" ? "urgent strong" : "soft"}">${row.status === "waiting" ? "Waiting for approval" : sendStatus(row.status)}<br>${stampDate(row.createdAt, { short: true })}, ${stampTime(row.createdAt)}</span></li>`)}</ul>` : ""}
+    </section><section><h2>Team WhatsApp numbers</h2><p class="soft">Each booking is given to one saved number, chosen at random among the numbers with the fewest bookings, so every saved number is used. The same booking alert is not sent to every number. That CRE gets the booking, arrival and no-show WhatsApps, with a link to mark them. They do not need a login. In Chats you can also give any customer to one of them, and they are told on WhatsApp.</p>
       <ul class="log">${extra.numbers.length ? extra.numbers.map((row) => html`<li><span><strong>${row.name}</strong><br>${mobile(row.mobile)}</span><span class="row"><button type="button" class="sec" data-do="member" data-id="${row.id}">Edit</button><button type="button" class="sec warn" data-do="unmember" data-id="${row.id}">Remove</button></span></li>`) : html`<li>No numbers yet.</li>`}</ul>
       <div style="margin-top:12px"><button type="button" class="pri" data-do="member">Add number</button></div></section>
       ${[["advisor", "Service advisors", "Add service advisor"], ["mechanic", "Mechanics", "Add mechanic"]].map(([role, title, add]) => {
@@ -79,7 +85,7 @@ const views = {
 
 const extras = {
   reminders: () => api("/api/templates"),
-  team: async () => ({ ...(await api("/api/team-numbers")), ...(await api("/api/workshop-staff")) }),
+  team: async () => ({ ...(await api("/api/team-numbers")), ...(await api("/api/workshop-staff")), crm: await api("/api/crm-alerts") }),
   office: () => api("/api/upload-keys"),
 };
 
@@ -133,6 +139,17 @@ export function mount(root, { arg }) {
     });
   });
   actions(body, {
+    "crm-approval": (button) => {
+      const approved = button.dataset.approved === "1";
+      const name = button.dataset.name;
+      dialog(approved ? `Use ${name}?` : `Stop using ${name}?`, html`<p>${approved ? "Confirm only if Meta has approved this template with the exact text shown here." : "The app will stop sending this template."}</p>`, {
+        submit: approved ? "Mark as approved" : "Stop using",
+        onSubmit: async () => {
+          await post("/api/crm-alerts/approval", { name, approved });
+          await refresh();
+        },
+      });
+    },
     sync: (button) => busy(button, async () => {
       const form = $("[data-insights]", body);
       if (!form.reportValidity()) return;

@@ -3,6 +3,7 @@ import { addDaysIso, todayIso } from "./csv.js";
 import { db } from "./db.js";
 import { creLeadFigures } from "./cre-leads.js";
 import { serviceFigures } from "./feedback.js";
+import { closureStats } from "./lead-closures.js";
 
 const monthOf = (iso) => iso.slice(0, 7);
 const before = (month) => monthOf(addDaysIso(`${month}-01`, -1));
@@ -15,18 +16,23 @@ function figures(ownerId, month, crePerformance) {
   const people = new Map();
   const person = (id, name) => {
     const key = id || `gone:${name}`;
-    if (!people.has(key)) people.set(key, { id: id || 0, name, given: 0, connected: 0, confirmed: 0, arrived: 0, noShow: 0, avgCallTatMs: null, leads: 0, leadsCalled: 0, leadsBooked: 0, rated: 0, average: null, unhappy: 0 });
+    if (!people.has(key)) people.set(key, { id: id || 0, name, given: 0, connected: 0, confirmed: 0, arrived: 0, noShow: 0, avgCallTatMs: null, leads: 0, leadsCalled: 0, leadsBooked: 0, rated: 0, average: null, unhappy: 0, closed: 0 });
     return people.get(key);
   };
   for (const row of crePerformance(ownerId, first, last).people) {
     Object.assign(person(row.id, row.name || row.mobile), { given: row.assigned, connected: row.connected, confirmed: row.confirmed, arrived: row.arrived, noShow: row.noShow, avgCallTatMs: row.avgCallTatMs });
   }
   for (const row of creLeadFigures(ownerId, first, last)) Object.assign(person(row.id, row.name), { leads: row.given, leadsCalled: row.called, leadsBooked: row.booked });
+  const closedLeads = closureStats(ownerId, first, last);
+  for (const row of closedLeads.people) {
+    if (row.id) person(row.id, row.name).closed = row.closed;
+  }
   for (const row of service.cres) Object.assign(person(row.id, row.name), { rated: row.rated, average: row.average, unhappy: row.unhappy });
   return {
     from: first,
     to: last,
     cars: service.cars,
+    closedLeads,
     rated: service.rated,
     average: service.average,
     cameBack: service.repeats.filter((row) => !row.clearedBy).length,
@@ -42,7 +48,9 @@ export function scorecard(ownerId, wanted, crePerformance) {
   const oldest = db
     .prepare("SELECT MIN(date(b.created_at, '+330 minutes')) AS day FROM bookings b JOIN customers c ON c.id = b.customer_id WHERE c.owner_id = ?")
     .get(ownerId).day;
+  const oldestClosure = db.prepare("SELECT MIN(closed_on) AS day FROM lead_closures WHERE owner_id = ?").get(ownerId).day;
+  const earliest = [oldest, oldestClosure].filter(Boolean).sort()[0] || "";
   const months = [now];
-  while (months.length < 24 && oldest && months.at(-1) > monthOf(oldest)) months.push(before(months.at(-1)));
+  while (months.length < 24 && earliest && months.at(-1) > monthOf(earliest)) months.push(before(months.at(-1)));
   return { month, months, running: month === now, now: figures(ownerId, month, crePerformance), before: { month: before(month), ...figures(ownerId, before(month), crePerformance) } };
 }

@@ -10,6 +10,7 @@ import { clearRepeat, recentVisit } from "./repeats.js";
 import { scorecard } from "./scorecard.js";
 import { FEEDBACK_TEMPLATE, serviceFigures, solveFeedback } from "./feedback.js";
 import { whatsappStatus } from "./whatsapp.js";
+import { activeClosure, CLOSED_MESSAGE, closeLead, closureHistory, closureStats, detachClosures, nextServicePlan } from "./lead-closures.js";
 
 const QUEUES = ["reply", "confirm", "arriving", "call", "failed"];
 const CALL_RESULTS = {
@@ -23,12 +24,13 @@ const CALL_RESULTS = {
 };
 const DROPPED = "('cancelled', 'moved', 'lapsed')";
 const PAGE_SIZE = 50;
-const CUSTOMER_TABLES = ["messages", "bookings", "booking_tokens", "staff_alert_log", "due_reminder_sends", "reminder_attempts", "call_logs", "thread_reads", "cre_leads", "feedback"];
+const CUSTOMER_TABLES = ["messages", "bookings", "booking_tokens", "staff_alert_log", "due_reminder_sends", "reminder_attempts", "call_logs", "thread_reads", "cre_leads", "feedback", "crm_alert_log"];
 
 function deleteCustomer(customerId) {
   transaction(() => {
     const customer = db.prepare("SELECT owner_id, mobile, opted_out FROM customers WHERE id = ?").get(customerId);
     if (customer?.opted_out) rememberStop(customer.owner_id, customer.mobile);
+    detachClosures(customerId);
     for (const table of CUSTOMER_TABLES) {
       db.prepare(`DELETE FROM ${table} WHERE customer_id = ?`).run(customerId);
     }
@@ -115,37 +117,56 @@ export function createDesk(app) {
     const oldest = db
       .prepare("SELECT MIN(id) AS id FROM messages WHERE created_at >= ?")
       .get(new Date(Date.now() - 30 * 86400000).toISOString()).id;
+    const closures = new Map(
+      db
+        .prepare(
+          `SELECT l.* FROM lead_closures l JOIN (SELECT MAX(id) AS id FROM lead_closures WHERE customer_id IS NOT NULL GROUP BY customer_id) m ON m.id = l.id
+           WHERE l.owner_id = ?`
+        )
+        .all(ownerId)
+        .map((row) => [row.customer_id, row])
+    );
     return db
       .prepare("SELECT * FROM customers WHERE owner_id = ?")
       .all(ownerId)
       .map((customer) => {
         const last = latest.get(customer.id);
+        const closure = closures.get(customer.id);
+        const closedLead = Boolean(closure && today < closure.resume_on);
+        const oldCycle = Boolean(closure && last && last.id <= closure.last_booking_id);
         const active = last && ["booked", "confirmed"].includes(last.status) && !last.closed_at ? last : null;
-        const noShow = !active && last && last.arrival === "not_arrived" ? last : null;
+        const noShow = !active && !oldCycle && last && last.arrival === "not_arrived" ? last : null;
         const dueDate = app.dueDateFor(customer, interval);
         const days = dueDate ? diffDays(today, dueDate) : null;
         const chat = talk.get(customer.id) || {};
         let status = "later";
-        if (active) status = active.status;
+        if (closedLead) status = "closed";
+        else if (active) status = active.status;
         else if (days == null) status = "nodate";
         else if (days < 0) status = "overdue";
         else if (days <= windowDays) status = "due";
 
         const queues = [];
-        const waiting = Boolean(chat.last_in && oldest && chat.last_in >= oldest && chat.last_in > Math.max(chat.last_reply || 0, customer.chat_done_id || 0));
+        let waiting = Boolean(!closedLead && chat.last_in && oldest && chat.last_in >= oldest && chat.last_in > Math.max(chat.last_reply || 0, customer.chat_done_id || 0));
+        // Messages written while the lead was closed do not become follow-up in the next service cycle.
+        if (waiting && closure) {
+          const inbound = db.prepare("SELECT created_at FROM messages WHERE id = ?").get(chat.last_in);
+          if (inbound && indiaParts(new Date(inbound.created_at)).date < closure.resume_on) waiting = false;
+        }
         if (waiting) queues.push("reply");
         if (active && active.status === "booked" && active.slot_date >= today && active.arrival !== "arrived") queues.push("confirm");
         if (active && Number(active.callback_open) === 1 && active.contact_status !== "contacted") queues.push("call");
         if (active && active.arrival !== "arrived" && active.slot_date <= today) queues.push("arriving");
         const snoozed = customer.snooze_until && customer.snooze_until > today;
         // Closed without anyone saying whether they came. Shown for two weeks, or until it is known.
-        const unmarked = !active && last && last.status === "lapsed" && last.arrival !== "arrived" && last.arrival !== "not_arrived" &&
+        const unmarked = !active && !oldCycle && last && last.status === "lapsed" && last.arrival !== "arrived" && last.arrival !== "not_arrived" &&
           last.slot_date >= addDaysIso(today, -14) && (customer.last_service || "") < last.slot_date ? last : null;
         const callable = !active && customer.mobile && !customer.mobile_bad && !snoozed;
         const callbackDue = Boolean(callable && customer.snooze_until);
         if (callable && (callbackDue || noShow || unmarked || status === "overdue")) queues.push("call");
         if (chat.last_out && failed.has(chat.last_out) && chat.last_out > (customer.failed_done_id || 0)) queues.push("failed");
-        return { customer, last, active, noShow, dueDate, days, status, chat, waiting, callbackDue, queues };
+        if (closedLead) queues.length = 0;
+        return { customer, last, active, noShow, dueDate, days, status, chat, waiting, callbackDue: closedLead ? false : callbackDue, queues, closure, closedLead };
       });
   }
 
@@ -220,6 +241,7 @@ export function createDesk(app) {
     booked: (item) => Boolean(item.active),
     noshow: (item) => Boolean(item.noShow),
     later: (item) => item.status === "later",
+    closed: (item) => item.status === "closed",
     nodate: (item) => item.status === "nodate",
     problem: (item) => !item.customer.mobile || item.customer.mobile_bad || item.customer.opted_out,
   };
@@ -248,6 +270,15 @@ export function createDesk(app) {
 
   function history(customer) {
     const events = [];
+    for (const row of closureHistory(customer.id)) {
+      events.push({
+        at: row.at,
+        kind: "closure",
+        text: `Lead closed: ${row.reason}. Next service ${row.nextService}`,
+        by: row.by,
+        note: row.note,
+      });
+    }
     for (const call of db.prepare("SELECT * FROM call_logs WHERE customer_id = ? ORDER BY id DESC LIMIT 15").all(customer.id)) {
       const later = call.callback_on ? ` for ${call.callback_on}${call.callback_time ? ` at ${call.callback_time}` : ""}` : "";
       events.push({ at: call.created_at, kind: "call", text: `${CALL_RESULTS[call.result] || call.result}${later}`, by: call.user_name, note: call.note });
@@ -296,6 +327,8 @@ export function createDesk(app) {
       },
       ...chatDetails(customer),
       history: history(customer),
+      closures: closureHistory(customer.id),
+      closePlan: activeClosure(customer.id) ? null : nextServicePlan(customer),
     };
   }
 
@@ -593,6 +626,7 @@ export function createDesk(app) {
       creLeads: cre.leads,
       creGiven: creLeadFigures(ownerId, first),
       service: serviceFigures(ownerId, first, today),
+      closedLeads: closureStats(ownerId, first, today),
       now: {
         customers: items.length,
         overdue: items.filter((item) => item.status === "overdue").length,
@@ -641,6 +675,7 @@ export function createDesk(app) {
   }
 
   function saveCall(customer, user, body) {
+    if (activeClosure(customer.id)) return fail(409, CLOSED_MESSAGE);
     const result = String(body.result || "");
     if (!CALL_RESULTS[result] || result === "booked") return fail(400, "Choose what happened on the call");
     const today = todayIso();
@@ -673,6 +708,7 @@ export function createDesk(app) {
   }
 
   async function staffBook(customer, user, ownerId, body) {
+    if (activeClosure(customer.id)) return fail(409, CLOSED_MESSAGE);
     const date = String(body.date || "");
     const time = clockTime(body.time);
     const old = currentBooking(customer.id);
@@ -723,6 +759,15 @@ export function createDesk(app) {
       if (body[key] && !date) return fail(400, `${label} is not valid`);
       next[column] = date ? toIso(date) : "";
     }
+    const closedLead = activeClosure(customer.id);
+    if (closedLead) {
+      const changedDue = (next.next_service || "") !== (customer.next_service || "");
+      const changedLast = (next.last_service || "") !== (customer.last_service || "");
+      const effective = next.next_service || (next.last_service ? addDaysIso(next.last_service, Number(getUserSettings(customer.owner_id).serviceIntervalDays || 180)) : "");
+      if ((changedDue || changedLast) && (!effective || effective < closedLead.next_service)) {
+        return fail(409, `${CLOSED_MESSAGE} The next service is ${closedLead.next_service}.`);
+      }
+    }
     if (body.optedOut != null) {
       next.opted_out = body.optedOut ? 1 : 0;
       if (!next.opted_out) forgetStop(customer.owner_id, next.mobile);
@@ -744,7 +789,7 @@ export function createDesk(app) {
     return null;
   }
 
-  const CUSTOMER = /^\/api\/customers\/(\d+)(?:\/(call|book|cancel-booking|dismiss))?$/;
+  const CUSTOMER = /^\/api\/customers\/(\d+)(?:\/(call|book|cancel-booking|dismiss|close-lead))?$/;
   const SOLVE = /^\/api\/feedback\/(\d+)\/solve$/;
   const REPEAT = /^\/api\/repeats\/(\d+)$/;
   const THREAD = /^\/api\/threads\/(\d+)\/(assign|done)$/;
@@ -809,7 +854,7 @@ export function createDesk(app) {
       }
       if (pathname === "/api/cre-stats") {
         const report = reports(ownerId, searchParams);
-        return { body: { days: report.days, from: report.from, to: report.to, cre: report.cre, creLeads: report.creLeads, creGiven: report.creGiven } };
+        return { body: { days: report.days, from: report.from, to: report.to, cre: report.cre, creLeads: report.creLeads, creGiven: report.creGiven, closedLeads: report.closedLeads } };
       }
     }
     const customerMatch = pathname.match(CUSTOMER);
@@ -840,6 +885,10 @@ export function createDesk(app) {
     if (method === "DELETE") {
       deleteCustomer(customer.id);
       return { body: { ok: true } };
+    }
+    if (match[2] === "close-lead") {
+      const closed = closeLead(customer.id, user, body || {});
+      return closed.error ? fail(closed.status, closed.error) : { body: { ok: true, closure: closed.closure, ...customerRecord(find()) } };
     }
     if (match[2] === "call") problem = saveCall(customer, user, body);
     if (match[2] === "book") return staffBook(customer, user, ownerId, body);

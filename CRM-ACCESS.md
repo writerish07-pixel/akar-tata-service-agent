@@ -64,3 +64,15 @@ An admin adds these in **Users** with the role **CRE** and the CRE's saved team 
 - Save a call, book, move, cancel or confirm, mark arrivals, write a note, send the booking link
 
 A CRE login cannot open the full customer list, other customers' chats, reminders, dashboard, users or settings, and cannot edit or delete a customer.
+
+## Closing a lead
+
+Admins, CRM staff and CREs can use **Close lead** on a customer or in a chat. A CRE can close only their own customers. A reason is required, and **Other** also needs details.
+
+Closing stops reminders, callbacks and campaigns for the current service and cancels any booking where the customer has not arrived. The next service is set one service interval (180 days by default) after the later of today and the current due date. Follow-up starts again when that date enters the reminder window (30 days by default). Uploading the same data keeps the lead closed. Each closure, with its reason and who closed it, stays in the customer history and appears in the dashboard, CRE stats, the monthly scorecard and the CRE's own **My numbers**.
+
+## CRM WhatsApp updates
+
+An admin adds each CRM staff member's WhatsApp number in **Users**. Use a number that is different from every CRE's number. Each CRE receives staff alerts only for their own customers. CRM staff receive a copy of every alert at the same time, showing which CRE has the customer.
+
+CRM staff also receive a daily booking update at 7 pm India time. Change the hour in **Settings → Team**, where the latest CRM messages are listed. Until the new `crm_staff_alert` template is approved, CRM copies of booking alerts use the existing approved team templates and name the CRE in the customer field. The daily update needs `crm_daily_bookings`. Both new templates are Utility templates in English (en), with no buttons. After WhatsApp approves them, sync templates in **Messages**. With Meta, an admin confirms approval in **Settings → Team**.
