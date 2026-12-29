@@ -87,7 +87,7 @@ import { closeFinishedVisits, markLateArrival, staleAfterVisit, unmarkedBookingF
 import { workshopOwnerId } from "./workshop.js";
 import { createCreDesk, creRefusal, isCre, noteCreCall } from "./cre-desk.js";
 import { addWorkshopStaff, chosenStaff, listWorkshopStaff, removeWorkshopStaff, renameWorkshopStaff, saveChosenStaff } from "./workshop-staff.js";
-import { leadPage, saveLeadResult } from "./cre-leads.js";
+import { assignAfterWhatsAppReply, leadPage, saveLeadResult } from "./cre-leads.js";
 import { FEEDBACK_TEMPLATE, noteFeedbackFailure, ratePage, saveRating, sendDueFeedback } from "./feedback.js";
 import { activeClosure, CLOSED_MESSAGE, closureHistory, datesAfterClosure, nextServicePlan, oldClosedBooking, publicClosure, restoreClosures } from "./lead-closures.js";
 import { confirmMetaTemplate, CRM_ALERT_TEMPLATE, CRM_DAILY_TEMPLATE, crmAlertOverview, processCrmDaily, retryCrmAlerts } from "./crm-alerts.js";
@@ -1037,11 +1037,13 @@ async function processFollowUps(now = reminderClock()) {
 }
 
 function findCustomerByMobile(mobile) {
-  const digits = String(mobile || "").replace(/\D/g, "").slice(-10);
-  if (digits.length < 10) return undefined;
+  const key = mobileKey(mobile);
+  if (!key) return undefined;
+  // An unknown WhatsApp number still belongs to a stored customer when the 10-digit mobile matches.
   const matches = db
-    .prepare("SELECT * FROM customers WHERE owner_id = ? AND replace(replace(replace(mobile, ' ', ''), '-', ''), '+', '') LIKE ?")
-    .all(dataOwnerId(), `%${digits}`);
+    .prepare("SELECT * FROM customers WHERE owner_id = ? AND mobile != ''")
+    .all(dataOwnerId())
+    .filter((row) => mobileKey(row.mobile) === key);
   if (matches.length <= 1) return matches[0];
   return matches
     .map((row) => ({ row, last: lastMessage(row.id) }))
@@ -2491,7 +2493,7 @@ async function handleApi(req, res, url) {
       send(res, 400, { error: "Message text is required" });
       return;
     }
-    receiveMessage(customer, text);
+    await acceptInbound(customer, text);
     send(res, 200, { ok: true });
     return;
   }
@@ -2580,7 +2582,7 @@ function settingsProblem(body) {
 
 function receiveMessage(customer, text, waId = "") {
   // WhatsApp repeats a webhook when it did not get a quick answer.
-  if (waId && db.prepare("SELECT 1 FROM messages WHERE wa_id = ? AND direction = 'in'").get(waId)) return;
+  if (waId && db.prepare("SELECT 1 FROM messages WHERE wa_id = ? AND direction = 'in'").get(waId)) return false;
   recordMessage({ customerId: customer.id, direction: "in", body: text, waId, status: "received" });
   const digits = String(customer.mobile || "").replace(/\D/g, "").slice(-10);
   if (isStopText(text) || isStartText(text)) {
@@ -2595,6 +2597,13 @@ function receiveMessage(customer, text, waId = "") {
       `%${digits}`
     );
   }
+  return true;
+}
+
+async function acceptInbound(customer, text, waId = "") {
+  if (!receiveMessage(customer, text, waId)) return;
+  const current = db.prepare("SELECT * FROM customers WHERE id = ?").get(customer.id);
+  if (current) await assignAfterWhatsAppReply(current);
 }
 
 const DELIVERY_ORDER = ["accepted", "sent", "delivered", "read"];
@@ -2691,10 +2700,10 @@ const server = createServer(async (req, res) => {
       }
       const payload = parseJson(raw);
       parseDeliveryUpdates(payload).forEach(applyDeliveryUpdate);
-      parseInbound(payload).forEach((message) => {
+      for (const message of parseInbound(payload)) {
         const customer = findCustomerByMobile(message.mobile);
-        if (customer) receiveMessage(customer, message.text, message.waId);
-      });
+        if (customer) await acceptInbound(customer, message.text, message.waId);
+      }
       send(res, 200, { ok: true });
       return;
     }

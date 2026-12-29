@@ -72,7 +72,7 @@ export function mount(root, { arg, user, onCounts }) {
     const { alert } = cre;
     const failed = !alert || alert.status === "failed" || alert.status === "skipped";
     return html`<div class="slot-box"><strong>Given to ${cre.name}</strong><br>
-      ${failed ? html`<span class="urgent">The WhatsApp did not reach them. ${alert?.error || ""}</span>` : html`<span class="small soft">${alert.status === "recorded" ? "WhatsApp is not connected, so nothing was sent" : "WhatsApp sent"}, ${stampDate(alert.at, { short: true })}, ${stampTime(alert.at)}</span>`}
+      ${failed ? html`<span class="urgent">${alert?.status === "skipped" ? alert.error || "The CRE was told on the desk. The WhatsApp was not sent." : `The WhatsApp did not reach them. ${alert?.error || ""}`}</span>` : html`<span class="small soft">${alert.status === "recorded" ? "WhatsApp is not connected, so nothing was sent" : "WhatsApp sent"}, ${stampDate(alert.at, { short: true })}, ${stampTime(alert.at)}</span>`}
       ${cre.result ? html`<br>${cre.result === "contacted" ? "Spoke to the customer" : "Could not reach the customer"}, ${stampDate(cre.resultAt, { short: true })}, ${stampTime(cre.resultAt)}${cre.note ? html`<br><q>${cre.note}</q>` : ""}` : ""}
       ${failed ? html`<div class="row"><button type="button" class="sec" data-do="tell" data-cre="${cre.id}">Send again</button></div>` : ""}</div>`;
   }
