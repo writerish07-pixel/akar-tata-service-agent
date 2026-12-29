@@ -1,9 +1,10 @@
 // Customers the admin gives to a CRE. The CRE gets a WhatsApp with a link that works without a login.
 import { randomBytes } from "node:crypto";
 import { addDaysIso, todayIso } from "./csv.js";
-import { db, getUserSettings, nowIso } from "./db.js";
-import { activeBookingFor, alertCre, CRE_LEAD_TEMPLATE, creAlertFor, giveBookingTo, sendCreLead, vehicleLabel } from "./staff-alerts.js";
+import { db, getSetting, getUserSettings, nowIso } from "./db.js";
+import { activeBookingFor, alertCre, CRE_LEAD_TEMPLATE, creAlertFor, giveBookingTo, latestBookingFor, pickFairCre, sendCreLead, skipCreLeadWhatsApp, teamCre, vehicleLabel } from "./staff-alerts.js";
 import { activeClosure, CLOSED_MESSAGE } from "./lead-closures.js";
+import { whatsappStatus } from "./whatsapp.js";
 
 const LINK_DAYS = 30;
 const RESULTS = { contacted: "talked", not_contacted: "no_answer" };
@@ -39,9 +40,51 @@ export function creStatus(customer) {
   };
 }
 
+export const CRE_LEAD_UNAPPROVED =
+  "The WhatsApp template staff_lead_assigned is not approved yet. The customer is assigned on the desk.";
+
+// Live WhatsApp may use staff_lead_assigned only after it is known to be approved.
+export function creLeadTemplateReady() {
+  const status = whatsappStatus();
+  if (!status.live) return true;
+  if (status.provider === "meta") return getSetting(`metaApproved:${CRE_LEAD_TEMPLATE.name}`) === "1";
+  return db
+    .prepare("SELECT status FROM botspace_templates WHERE name = ?")
+    .all(CRE_LEAD_TEMPLATE.name)
+    .some((row) => String(row.status).toUpperCase() === "APPROVED");
+}
+
+function currentCre(customer) {
+  return teamCre(customer.assigned_cre);
+}
+
+function bookingCre(customerId) {
+  const booking = latestBookingFor(customerId);
+  return booking?.assigned_team_number_id ? teamCre(booking.assigned_team_number_id) : undefined;
+}
+
+// A WhatsApp reply assigns a CRE at once. An existing CRE is kept. No booking is required.
+export async function assignAfterWhatsAppReply(customer) {
+  const existing = currentCre(customer);
+  if (existing) return { ok: true, kept: true, creId: existing.id };
+  const booked = bookingCre(customer.id);
+  if (booked) {
+    db.prepare("UPDATE customers SET assigned_cre = ?, assigned_to = NULL WHERE id = ?").run(booked.id, customer.id);
+    return { ok: true, kept: true, creId: booked.id };
+  }
+  const chosen = pickFairCre();
+  if (!chosen) return { ok: false, assigned: false, error: "No CRE is saved in the team numbers" };
+  const waiting = waitingBooking(customer.id);
+  return giveToCre(customer, chosen.id, {
+    by: "whatsapp",
+    reason: "Customer replied on WhatsApp",
+    deskOnly: !waiting && !creLeadTemplateReady(),
+  });
+}
+
 // The customer already has a booking: that CRE takes it over and gets the usual booking WhatsApp.
 // No booking yet: the CRE gets a "call this customer" WhatsApp with its own link.
-export async function giveToCre(customer, creId, { by = "", reason = "" } = {}) {
+export async function giveToCre(customer, creId, { by = "", reason = "", deskOnly = false } = {}) {
   const cre = db.prepare("SELECT * FROM team_numbers WHERE id = ? AND owner_id = ?").get(Number(creId), customer.owner_id);
   if (!cre) return { error: "That CRE is not in the team numbers", status: 400 };
   if (activeClosure(customer.id)) {
@@ -66,6 +109,9 @@ export async function giveToCre(customer, creId, { by = "", reason = "" } = {}) 
         "INSERT INTO cre_leads (customer_id, team_number_id, cre_name, cre_mobile, token, reason, assigned_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
       ).run(customer.id, cre.id, cre.name, cre.mobile, randomBytes(16).toString("hex"), reason, by, nowIso());
       lead = openLead(customer.id);
+    }
+    if (deskOnly) {
+      return { ok: true, about: "lead", templateName: CRE_LEAD_TEMPLATE.name, ...(await skipCreLeadWhatsApp(customer, lead, cre, CRE_LEAD_UNAPPROVED)) };
     }
     return { ok: true, about: "lead", templateName: CRE_LEAD_TEMPLATE.name, ...(await sendCreLead(customer, lead, cre)) };
   } finally {

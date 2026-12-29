@@ -482,6 +482,15 @@ function teamNumbersForSend() {
   return db.prepare("SELECT * FROM team_numbers WHERE owner_id = ? ORDER BY id").all(workshopOwnerId());
 }
 
+// Same fair pick used for a new booking: fewest current bookings, then one of those at random.
+export function pickFairCre() {
+  return pickTeamNumber(teamNumbersForSend());
+}
+
+export function teamCre(creId) {
+  return creId ? db.prepare("SELECT * FROM team_numbers WHERE id = ? AND owner_id = ?").get(Number(creId), workshopOwnerId()) : undefined;
+}
+
 function assignmentCounts(numbers) {
   const counts = new Map(numbers.map((row) => [row.id, 0]));
   const rows = db
@@ -576,6 +585,20 @@ export async function sendCreLead(customer, lead, number) {
      VALUES (?, ?, ?, 'lead', ?, ?, ?, ?, ?, ?, ?)`
   ).run(customer.id, number.id, number.mobile, CRE_LEAD_TEMPLATE.name, body, url, result.waId || "", result.status, result.error || "", nowIso());
   return { sent: result.ok, mode: result.mode, error: result.ok ? "" : result.error || "WhatsApp did not send it." };
+}
+
+// Keep the lead on the CRE's desk when the lead WhatsApp template is not approved for live sending.
+export async function skipCreLeadWhatsApp(customer, lead, number, error) {
+  if (activeClosure(customer.id)) return { sent: false, mode: "", error: "This lead is closed. Follow-up starts again for the next service.", deskOnly: true };
+  const url = publicStaffUrl(customer, "/staff/lead", lead.token);
+  const variables = [customer.name, customer.mobile || "not saved", vehicleLabel(customer) || "not saved", lead.reason || "call the customer", url];
+  const body = fillTemplate(CRE_LEAD_TEMPLATE.body, variables);
+  db.prepare(
+    `INSERT INTO staff_alert_log (customer_id, team_number_id, mobile, kind, template_name, body, staff_url, wa_id, status, error, created_at)
+     VALUES (?, ?, ?, 'lead', ?, ?, ?, '', 'skipped', ?, ?)`
+  ).run(customer.id, number.id, number.mobile, CRE_LEAD_TEMPLATE.name, body, url, error, nowIso());
+  await notifyCrmLead(customer, lead, number, url).catch((err) => console.error(err.message || err));
+  return { sent: false, mode: "", error, deskOnly: true };
 }
 
 function firstSuccessfulBookingAlert(bookingId) {
